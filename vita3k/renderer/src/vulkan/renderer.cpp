@@ -154,6 +154,20 @@ const static std::vector<const char *> required_device_extensions = {
     vk::KHRMaintenance1ExtensionName
 };
 
+// Vulkan 1.2 promotes VK_KHR_uniform_buffer_standard_layout and VK_KHR_buffer_device_address to core.
+// Some drivers (e.g. gfxstream on MuMu and other Android emulators) only expose them as core features
+// and don't list the extension strings, so request a 1.2 instance whenever the loader supports it.
+static uint32_t pick_instance_api_version(PFN_vkEnumerateInstanceVersion enumerate_instance_version) {
+    uint32_t version = VK_API_VERSION_1_0;
+    if (!enumerate_instance_version || enumerate_instance_version(&version) != VK_SUCCESS)
+        version = VK_API_VERSION_1_0;
+    return (version > VK_API_VERSION_1_2) ? VK_API_VERSION_1_2 : version;
+}
+
+static bool has_core_1_2(uint32_t instance_api_version, uint32_t device_api_version) {
+    return instance_api_version >= VK_API_VERSION_1_2 && device_api_version >= VK_API_VERSION_1_2;
+}
+
 namespace renderer::vulkan {
 
 #if defined(__ANDROID__) && defined(USE_ADRENO_TOOLS)
@@ -171,20 +185,6 @@ static bool patch_bcn_once(void *function_to_patch) {
 
     patched_functions.insert(function_to_patch);
     return true;
-}
-
-// Vulkan 1.2 promotes VK_KHR_uniform_buffer_standard_layout and VK_KHR_buffer_device_address to core.
-// Some drivers (e.g. gfxstream on MuMu and other Android emulators) only expose them as core features
-// and don't list the extension strings, so request a 1.2 instance whenever the loader supports it.
-static uint32_t pick_instance_api_version(PFN_vkEnumerateInstanceVersion enumerate_instance_version) {
-    uint32_t version = VK_API_VERSION_1_0;
-    if (!enumerate_instance_version || enumerate_instance_version(&version) != VK_SUCCESS)
-        version = VK_API_VERSION_1_0;
-    return std::min(version, static_cast<uint32_t>(VK_API_VERSION_1_2));
-}
-
-static bool has_core_1_2(uint32_t instance_api_version, uint32_t device_api_version) {
-    return instance_api_version >= VK_API_VERSION_1_2 && device_api_version >= VK_API_VERSION_1_2;
 }
 
 static bool detect_patch_bcn(bool *support_dxt) {

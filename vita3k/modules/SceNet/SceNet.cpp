@@ -484,7 +484,7 @@ EXPORT(int, sceNetInit, SceNetInitParam *param) {
     emuenv.net.state = 0;
     emuenv.net.inited = true;
     emuenv.net.resolver_id = ++emuenv.net.next_id;
-    net_utils::init_address(emuenv.cfg.adhoc_addr, emuenv.net.netAddr, emuenv.net.broadcastAddr);
+    net_utils::init_address(emuenv.cfg.adhoc_addr, emuenv.net.netAddr, emuenv.net.broadcastAddr, &emuenv.net.netMask, &emuenv.net.virtualLan);
     emuenv.net.current_addr_index = emuenv.cfg.adhoc_addr;
     return 0;
 }
@@ -578,6 +578,41 @@ EXPORT(int, sceNetSend, int sid, const void *msg, unsigned int len, int flags) {
     RET_NET_ERRNO(sock ? sock->send_packet(msg, len, flags, nullptr, 0) : SCE_NET_ERROR_EBADF);
 }
 
+// On virtual LANs (ZeroTier, VPN apps on Android, ...) subnet broadcasts frequently never reach the
+// other players, so adhoc games can't see each other's rooms. When the game broadcasts, also send a
+// unicast copy to every adhoc peer discovered by the SceNetCtl adhoc thread.
+static int send_with_virtual_lan_fanout(EmuEnvState &emuenv, const SocketPtr &sock, const void *msg, unsigned int len, int flags, const SceNetSockaddrIn &to_in, unsigned int tolen) {
+    const bool is_broadcast = (to_in.sin_family == AF_INET)
+        && ((to_in.sin_addr.s_addr == INADDR_BROADCAST) || (to_in.sin_addr.s_addr == emuenv.net.broadcastAddr));
+
+    int res = sock->send_packet(msg, len, flags, reinterpret_cast<const SceNetSockaddr *>(&to_in), tolen);
+    if (!is_broadcast || !emuenv.net.virtualLan)
+        return res;
+
+    std::vector<uint32_t> peers;
+    {
+        std::lock_guard<std::mutex> lock(emuenv.netctl.mutex);
+        peers.reserve(emuenv.netctl.adhocPeers.size());
+        for (const auto &peer : emuenv.netctl.adhocPeers)
+            peers.push_back(peer.addr.s_addr);
+    }
+
+    bool any_unicast_ok = false;
+    for (const auto peer_addr : peers) {
+        if (peer_addr == emuenv.net.netAddr)
+            continue;
+        SceNetSockaddrIn peer_to = to_in;
+        peer_to.sin_addr.s_addr = peer_addr;
+        if (sock->send_packet(msg, len, flags, reinterpret_cast<const SceNetSockaddr *>(&peer_to), tolen) >= 0)
+            any_unicast_ok = true;
+    }
+
+    // Broadcast may be refused by the VPN interface; report success if a peer got the packet
+    if ((res < 0) && any_unicast_ok)
+        res = static_cast<int>(len);
+    return res;
+}
+
 EXPORT(int, sceNetSendmsg, int sid, const SceNetMsghdr *msg, int flags) {
     TRACY_FUNC(sceNetSendmsg, sid, msg, flags);
 
@@ -600,7 +635,16 @@ EXPORT(int, sceNetSendmsg, int sid, const SceNetMsghdr *msg, int flags) {
         buf.insert(buf.end(), data, data + iov.iov_len);
     }
 
-    RET_NET_ERRNO(sock->send_packet(buf.data(), total_len, flags, msg->msg_name.get(emuenv.mem), msg->msg_namelen));
+    const SceNetSockaddr *to = msg->msg_name.get(emuenv.mem);
+    if (to && msg->msg_namelen >= sizeof(SceNetSockaddrIn)) {
+        SceNetSockaddrIn to_in;
+        std::memcpy(&to_in, to, sizeof(SceNetSockaddrIn));
+        if (!sock->sockopt_so_onesbcast && (to_in.sin_addr.s_addr == INADDR_BROADCAST))
+            to_in.sin_addr.s_addr = emuenv.net.broadcastAddr;
+        RET_NET_ERRNO(send_with_virtual_lan_fanout(emuenv, sock, buf.data(), total_len, flags, to_in, msg->msg_namelen));
+    }
+
+    RET_NET_ERRNO(sock->send_packet(buf.data(), total_len, flags, to, msg->msg_namelen));
 }
 
 EXPORT(int, sceNetSendto, int sid, const void *msg, unsigned int len, int flags, const SceNetSockaddr *to, unsigned int tolen) {
@@ -614,7 +658,7 @@ EXPORT(int, sceNetSendto, int sid, const void *msg, unsigned int len, int flags,
     if (!sock->sockopt_so_onesbcast && (to_in.sin_addr.s_addr == INADDR_BROADCAST))
         to_in.sin_addr.s_addr = emuenv.net.broadcastAddr;
 
-    RET_NET_ERRNO(sock->send_packet(msg, len, flags, (SceNetSockaddr *)&to_in, tolen));
+    RET_NET_ERRNO(send_with_virtual_lan_fanout(emuenv, sock, msg, len, flags, to_in, tolen));
 }
 
 EXPORT(int, sceNetSetDnsInfo) {

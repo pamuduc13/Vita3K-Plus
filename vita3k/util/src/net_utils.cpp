@@ -31,6 +31,8 @@
 #include <netinet/in.h>
 #endif
 
+#include <algorithm>
+#include <cctype>
 #include <condition_variable>
 #include <mutex>
 
@@ -468,13 +470,59 @@ AssignedAddr get_selected_assigned_addr(int32_t &outIndex) {
     return addrs[outIndex];
 }
 
-void init_address(int32_t &outIndex, uint32_t &netAddr, uint32_t &broadcastAddr) {
+void init_address(int32_t &outIndex, uint32_t &netAddr, uint32_t &broadcastAddr, uint32_t *outNetMask, bool *outIsVirtualLan) {
     // Initialize the net and broadcast address based on the assigned address and netmask
     const auto addr = get_selected_assigned_addr(outIndex);
-    int netMask;
+    uint32_t netMask = 0xFFFFFFFF;
     inet_pton(AF_INET, addr.addr.c_str(), &netAddr);
     inet_pton(AF_INET, addr.netMask.c_str(), &netMask);
     broadcastAddr = netAddr | ~netMask;
+    if (outNetMask)
+        *outNetMask = netMask;
+    const bool is_virtual = is_virtual_lan_adapter(addr.name);
+    if (outIsVirtualLan)
+        *outIsVirtualLan = is_virtual;
+    LOG_INFO("Adhoc address: {} ({}), mask {}, virtual LAN unicast fallback: {}", addr.addr, addr.name, addr.netMask, is_virtual ? "on" : "off");
+}
+
+bool is_virtual_lan_adapter(const std::string &name) {
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    // Interface name prefixes (Android/Linux/macOS)
+    static const char *prefixes[] = { "tun", "tap", "zt", "feth", "utun", "wg", "tailscale", "ham" };
+    for (const auto *prefix : prefixes) {
+        if (lower.rfind(prefix, 0) == 0)
+            return true;
+    }
+
+    // Adapter descriptions (Windows)
+    static const char *keywords[] = { "zerotier", "tailscale", "radmin", "hamachi", "wireguard", "tap-windows", "openvpn", "wintun" };
+    for (const auto *keyword : keywords) {
+        if (lower.find(keyword) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+std::vector<uint32_t> get_subnet_unicast_targets(uint32_t selfAddr, uint32_t netMask) {
+    std::vector<uint32_t> targets;
+    const uint32_t self_h = ntohl(selfAddr);
+    uint32_t mask_h = ntohl(netMask);
+    // Never sweep more than a /24
+    if ((mask_h & 0xFFFFFF00u) != 0xFFFFFF00u)
+        mask_h = 0xFFFFFF00u;
+    if (mask_h >= 0xFFFFFFFEu)
+        return targets;
+
+    const uint32_t network = self_h & mask_h;
+    const uint32_t broadcast = network | ~mask_h;
+    targets.reserve(broadcast - network);
+    for (uint32_t host = network + 1; host < broadcast; ++host) {
+        if (host != self_h)
+            targets.push_back(htonl(host));
+    }
+    return targets;
 }
 
 } // namespace net_utils

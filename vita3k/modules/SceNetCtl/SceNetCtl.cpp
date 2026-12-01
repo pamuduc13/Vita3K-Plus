@@ -252,7 +252,7 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
         if (emuenv.cfg.adhoc_addr != emuenv.net.current_addr_index) {
             // If address has changed, reinitialize the network address and broadcast address
             std::lock_guard<std::mutex> lock(emuenv.netctl.mutex);
-            net_utils::init_address(emuenv.cfg.adhoc_addr, emuenv.net.netAddr, emuenv.net.broadcastAddr);
+            net_utils::init_address(emuenv.cfg.adhoc_addr, emuenv.net.netAddr, emuenv.net.broadcastAddr, &emuenv.net.netMask, &emuenv.net.virtualLan);
             emuenv.net.current_addr_index = emuenv.cfg.adhoc_addr;
         }
 
@@ -304,9 +304,25 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
         // Interval for sending our peer info to the network set to 1 second, expressed in microseconds
         constexpr uint64_t SEND_INTERVAL_USEC = 1'000'000;
 
+        // Virtual LAN (ZeroTier/VPN) fallback: broadcasts often don't reach other peers there, so we also
+        // unicast our peer info to every host of the subnet (limited to a /24) every 2 seconds.
+        constexpr uint64_t SWEEP_INTERVAL_USEC = 2'000'000;
+        const bool virtual_lan = emuenv.net.virtualLan;
+        const auto sweep_targets = virtual_lan ? net_utils::get_subnet_unicast_targets(emuenv.net.netAddr, emuenv.net.netMask) : std::vector<uint32_t>{};
+        if (virtual_lan)
+            LOG_INFO("Adhoc thread: virtual LAN adapter detected, unicast discovery to {} addresses", sweep_targets.size());
+        uint64_t lastSweepTicks = 0;
+        bool first_sweep = true;
+        const auto send_info_to = [&](uint32_t addr) {
+            SceNetSockaddrIn unicast_to = to;
+            unicast_to.sin_addr.s_addr = addr;
+            snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&unicast_to, sizeof(unicast_to));
+        };
+
         uint64_t lastSendTicks = rtc_get_ticks(emuenv.kernel.base_tick.tick) - emuenv.kernel.start_tick - SEND_INTERVAL_USEC;
         while (emuenv.netctl.adhocCondVarReady.load()) {
             const uint64_t currentTicks = rtc_get_ticks(emuenv.kernel.base_tick.tick) - emuenv.kernel.start_tick;
+            std::unique_lock<std::mutex> peers_lock(emuenv.netctl.mutex);
             emuenv.netctl.adhocPeers.erase(
                 std::remove_if(
                     emuenv.netctl.adhocPeers.begin(),
@@ -315,11 +331,27 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
                         return currentTicks - peer.lastRecv > TIMEOUT_USEC;
                     }),
                 emuenv.netctl.adhocPeers.end());
+            std::vector<uint32_t> known_peers;
+            if (virtual_lan) {
+                for (const auto &peer : emuenv.netctl.adhocPeers)
+                    known_peers.push_back(peer.addr.s_addr);
+            }
+            peers_lock.unlock();
 
             // Send the self info to other peers every 1 second
             if ((currentTicks - lastSendTicks) >= SEND_INTERVAL_USEC) {
                 snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&to, sizeof(to));
+                for (const auto addr : known_peers)
+                    send_info_to(addr);
                 lastSendTicks = currentTicks;
+            }
+
+            // Discover new peers on virtual LANs by unicasting to the whole subnet
+            if (virtual_lan && (first_sweep || (currentTicks - lastSweepTicks) >= SWEEP_INTERVAL_USEC)) {
+                for (const auto addr : sweep_targets)
+                    send_info_to(addr);
+                lastSweepTicks = currentTicks;
+                first_sweep = false;
             }
 
             // Wait for incoming packets
@@ -328,6 +360,7 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
             SceNetCtlAdhocPeerInfo peerInfo{};
             const auto res = rcv_sock->recv_packet(&peerInfo, sizeof(SceNetCtlAdhocPeerInfo), 0, (SceNetSockaddr *)&fromAddr, &fromlen);
             if ((res > 0) && (res == sizeof(SceNetCtlAdhocPeerInfo)) && (fromAddr.sin_addr.s_addr != emuenv.net.netAddr)) {
+                std::lock_guard<std::mutex> lock(emuenv.netctl.mutex);
                 auto peerIt = std::find_if(
                     emuenv.netctl.adhocPeers.begin(),
                     emuenv.netctl.adhocPeers.end(),
@@ -341,7 +374,11 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
                 } else {
                     // Add the peer info to the list if the packet is a valid peer info packet
                     peerInfo.lastRecv = currentTicks;
+                    // Use the address the packet really came from (the sender may report another interface)
+                    peerInfo.addr.s_addr = fromAddr.sin_addr.s_addr;
                     emuenv.netctl.adhocPeers.push_back(peerInfo);
+                    const auto peer_ip = ntohl(fromAddr.sin_addr.s_addr);
+                    LOG_INFO("Adhoc thread: found peer {}.{}.{}.{}", (peer_ip >> 24) & 0xFF, (peer_ip >> 16) & 0xFF, (peer_ip >> 8) & 0xFF, peer_ip & 0xFF);
                 }
             }
         }

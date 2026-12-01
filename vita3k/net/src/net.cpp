@@ -46,4 +46,6 @@ void NetState::deinit() {
     current_addr_index = 0;
     broadcastAddr = 0xFFFFFFFF;
     netAddr = 0xFFFFFFFF;
+    netMask = 0xFFFFFFFF;
+    virtualLan = false;
 }

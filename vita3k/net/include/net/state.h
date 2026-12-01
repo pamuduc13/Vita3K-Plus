@@ -42,6 +42,9 @@ struct NetState {
     int current_addr_index = 0;
     uint32_t broadcastAddr = 0xFFFFFFFF;
     uint32_t netAddr = 0xFFFFFFFF;
+    uint32_t netMask = 0xFFFFFFFF;
+    // Selected adhoc adapter is a virtual LAN (ZeroTier/VPN): also send broadcasts as unicast to peers
+    bool virtualLan = false;
 
     void abort_all();
     void deinit();

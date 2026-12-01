@@ -52,6 +52,14 @@ bool socketSetBlocking(int sockfd, bool blocking);
 
 std::vector<AssignedAddr> get_all_assigned_addrs();
 AssignedAddr get_selected_assigned_addr(int32_t &outIndex);
-void init_address(int32_t &outIndex, uint32_t &netAddr, uint32_t &broadcastAddr);
+void init_address(int32_t &outIndex, uint32_t &netAddr, uint32_t &broadcastAddr, uint32_t *outNetMask = nullptr, bool *outIsVirtualLan = nullptr);
+
+// True for virtual-LAN/VPN adapters (ZeroTier, Tailscale, Radmin, Hamachi, Android VpnService tun, ...)
+// where subnet broadcasts are often not delivered to other peers.
+bool is_virtual_lan_adapter(const std::string &name);
+
+// Returns every host address (network byte order) of the subnet, excluding selfAddr,
+// the network and broadcast addresses. Subnets larger than /24 are limited to the /24 containing selfAddr.
+std::vector<uint32_t> get_subnet_unicast_targets(uint32_t selfAddr, uint32_t netMask);
 
 } // namespace net_utils

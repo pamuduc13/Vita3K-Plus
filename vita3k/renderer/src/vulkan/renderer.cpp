@@ -173,6 +173,20 @@ static bool patch_bcn_once(void *function_to_patch) {
     return true;
 }
 
+// Vulkan 1.2 promotes VK_KHR_uniform_buffer_standard_layout and VK_KHR_buffer_device_address to core.
+// Some drivers (e.g. gfxstream on MuMu and other Android emulators) only expose them as core features
+// and don't list the extension strings, so request a 1.2 instance whenever the loader supports it.
+static uint32_t pick_instance_api_version(PFN_vkEnumerateInstanceVersion enumerate_instance_version) {
+    uint32_t version = VK_API_VERSION_1_0;
+    if (!enumerate_instance_version || enumerate_instance_version(&version) != VK_SUCCESS)
+        version = VK_API_VERSION_1_0;
+    return std::min(version, static_cast<uint32_t>(VK_API_VERSION_1_2));
+}
+
+static bool has_core_1_2(uint32_t instance_api_version, uint32_t device_api_version) {
+    return instance_api_version >= VK_API_VERSION_1_2 && device_api_version >= VK_API_VERSION_1_2;
+}
+
 static bool detect_patch_bcn(bool *support_dxt) {
     // some Adreno GPUs support BCn textures even though they say they don't
     // and we might need to patch a function for it to work
@@ -371,6 +385,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
     const bool custom_driver_requested = !config.current_config.custom_driver_name.empty();
 #endif
 
+    uint32_t instance_api_version = VK_API_VERSION_1_0;
+
     // Create Instance
     {
 #if defined(__ANDROID__) && defined(USE_ADRENO_TOOLS)
@@ -386,12 +402,14 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         VULKAN_HPP_DEFAULT_DISPATCHER.init();
 #endif
 
+        instance_api_version = pick_instance_api_version(VULKAN_HPP_DEFAULT_DISPATCHER.vkEnumerateInstanceVersion);
+
         vk::ApplicationInfo app_info{
             .pApplicationName = app_name, // App Name
             .applicationVersion = VK_MAKE_API_VERSION(0, 0, 0, 1), // App Version
             .pEngineName = org_name, // Engine Name, using org instead.
             .engineVersion = VK_MAKE_API_VERSION(0, 0, 0, 1), // Engine Version
-            .apiVersion = VK_API_VERSION_1_0
+            .apiVersion = instance_api_version
         };
 
         std::vector<const char *> instance_extensions;
@@ -670,6 +688,12 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
                 *it->second = true;
                 device_extensions.push_back(it->first.data());
             }
+        }
+
+        if (has_core_1_2(instance_api_version, physical_device_properties.apiVersion)) {
+            // core in Vulkan 1.2, the extension string may be missing (the feature queries below still decide)
+            support_buffer_device_address = true;
+            support_standard_layout = true;
         }
 
         bool support_memory_mapping = true;
@@ -1607,7 +1631,7 @@ std::string_view VKState::get_gpu_name() {
 
 } // namespace renderer::vulkan
 
-static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, const bool has_properties2, const vk::detail::DispatchLoaderDynamic &dispatch) {
+static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, const bool has_properties2, const uint32_t instance_api_version, const vk::detail::DispatchLoaderDynamic &dispatch) {
     int mask = (1 << static_cast<int>(MappingMethod::Disabled));
 
 #ifndef __APPLE__
@@ -1633,6 +1657,12 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
             else if (name == VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)
                 support_unix_fd_import = true;
 #endif
+        }
+
+        if (has_core_1_2(instance_api_version, gpu.getProperties(dispatch).apiVersion)) {
+            // core in Vulkan 1.2, the extension string may be missing (the feature queries below still decide)
+            support_buffer_device_address = true;
+            support_standard_layout = true;
         }
 
         bool support_memory_mapping = true;
@@ -1693,8 +1723,9 @@ renderer::VulkanDeviceInfo renderer::enumerate_vulkan_devices(const std::string 
         dispatch.init();
 #endif
 
+        const uint32_t instance_api_version = pick_instance_api_version(dispatch.vkEnumerateInstanceVersion);
         vk::ApplicationInfo app_info{
-            .apiVersion = VK_API_VERSION_1_0
+            .apiVersion = instance_api_version
         };
 
         std::vector<const char *> instance_extensions;
@@ -1727,7 +1758,7 @@ renderer::VulkanDeviceInfo renderer::enumerate_vulkan_devices(const std::string 
         for (const vk::PhysicalDevice &gpu : physical_devices) {
             const vk::PhysicalDeviceProperties properties = gpu.getProperties(dispatch);
             info.gpu_names.emplace_back(properties.deviceName.data());
-            info.mapping_method_masks.push_back(get_supported_mapping_methods_mask(gpu, has_properties2, dispatch));
+            info.mapping_method_masks.push_back(get_supported_mapping_methods_mask(gpu, has_properties2, instance_api_version, dispatch));
         }
 
 #ifdef __ANDROID__

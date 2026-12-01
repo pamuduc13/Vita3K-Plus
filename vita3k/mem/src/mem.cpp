@@ -606,27 +606,41 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     auto context = static_cast<ucontext_t *>(uct);
 
 #ifdef __aarch64__
+    bool is_executing = false;
+    bool is_writing = false;
+    bool has_esr = false;
+    uint64_t esr = 0;
 #ifdef __APPLE__
-    const uint32_t esr = context->uc_mcontext->__es.__esr;
+    esr = context->uc_mcontext->__es.__esr;
+    has_esr = true;
 #else
+    // get the ESR register from the extra context records of the signal frame
     _aarch64_ctx *ctx = reinterpret_cast<_aarch64_ctx *>(context->uc_mcontext.__reserved);
-    // get the ESR register
-    while (ctx->magic != ESR_MAGIC) {
-        if (ctx->magic == 0)
-            [[unlikely]]
-            raise(SIGTRAP);
-        else
-            [[likely]]
-            ctx = reinterpret_cast<_aarch64_ctx *>(reinterpret_cast<uint8_t *>(ctx) + ctx->size);
+    while (ctx->magic != 0 && ctx->size != 0) {
+        if (ctx->magic == ESR_MAGIC) {
+            esr = reinterpret_cast<esr_context *>(ctx)->esr;
+            has_esr = true;
+            break;
+        }
+        ctx = reinterpret_cast<_aarch64_ctx *>(reinterpret_cast<uint8_t *>(ctx) + ctx->size);
     }
 
-    const uint64_t esr = reinterpret_cast<esr_context *>(ctx)->esr;
+    if (!has_esr) {
+        // Binary translators running arm64 code on x86 hosts (e.g. Intel Houdini on MuMu and other
+        // x86 Android emulators) do not provide an ESR record. Without it we can't tell reads from
+        // writes, so treat it as a data write: the protect handler fully unprotects the region either
+        // way, and reporting a write only makes the renderer resync a surface it would otherwise keep.
+        is_executing = reinterpret_cast<uintptr_t>(info->si_addr) == context->uc_mcontext.pc;
+        is_writing = !is_executing;
+    }
 #endif
-    // https://developer.arm.com/documentation/ddi0595/2021-03/AArch64-Registers/ESR-EL1--Exception-Syndrome-Register--EL1-
-    const uint32_t exception_class = static_cast<uint32_t>(esr) >> 26;
-    const bool is_executing = (exception_class == 0b100000) || (exception_class == 0b100001);
-    const bool is_data_abort = (exception_class == 0b100100) || (exception_class == 0b100101);
-    const bool is_writing = is_data_abort && (esr & (1 << 6));
+    if (has_esr) {
+        // https://developer.arm.com/documentation/ddi0595/2021-03/AArch64-Registers/ESR-EL1--Exception-Syndrome-Register--EL1-
+        const uint32_t exception_class = static_cast<uint32_t>(esr) >> 26;
+        is_executing = (exception_class == 0b100000) || (exception_class == 0b100001);
+        const bool is_data_abort = (exception_class == 0b100100) || (exception_class == 0b100101);
+        is_writing = is_data_abort && (esr & (1 << 6));
+    }
 #else
 #ifdef __APPLE__
     const uint64_t err = context->uc_mcontext->__es.__err;

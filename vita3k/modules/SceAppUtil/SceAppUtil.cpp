@@ -541,15 +541,30 @@ EXPORT(SceInt32, sceAppUtilSystemParamGetInt, SceSystemParamId paramId, SceInt32
 EXPORT(int, sceAppUtilSystemParamGetString, unsigned int paramId, SceChar8 *buf, SceSize bufSize) {
     TRACY_FUNC(sceAppUtilSystemParamGetString, paramId, buf, bufSize);
     constexpr auto devname_len = SCE_SYSTEM_PARAM_USERNAME_MAXSIZE;
-    char devname[devname_len];
+    char devname[devname_len] = {};
     switch (paramId) {
-    case SCE_SYSTEM_PARAM_ID_USER_NAME:
-        if (gethostname(devname, devname_len)) {
-            // fallback to User Name
-            std::strncpy(devname, emuenv.io.user_name.c_str(), sizeof(devname));
+    case SCE_SYSTEM_PARAM_ID_USER_NAME: {
+        if (!buf || bufSize == 0)
+            return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
+
+        // This is the nickname games show to other players: use the Vita3K user name, which can be changed
+        // in the Users screen. The host name is only a fallback when no user is active, as it can't be
+        // changed from Vita3K and is "localhost" on every Android device.
+        std::string name = emuenv.io.user_name;
+        if (name.empty() && gethostname(devname, devname_len) == 0) {
+            devname[devname_len - 1] = '\0';
+            name = devname;
         }
-        std::strncpy(reinterpret_cast<char *>(buf), devname, sizeof(devname));
+
+        SceSize copy_len = static_cast<SceSize>(name.size());
+        if (copy_len > devname_len - 1)
+            copy_len = devname_len - 1;
+        if (copy_len > bufSize - 1)
+            copy_len = bufSize - 1;
+        std::memcpy(buf, name.data(), copy_len);
+        buf[copy_len] = '\0';
         break;
+    }
     default:
         return RET_ERROR(SCE_APPUTIL_ERROR_PARAMETER);
     }

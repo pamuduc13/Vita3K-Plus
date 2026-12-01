@@ -847,7 +847,7 @@ void MainWindow::init_current_user() {
     const auto &users = emuenv.app.user_list.users;
 
     if (users.empty()) {
-        const std::string id = app::create_user(emuenv, "Vita3K");
+        const std::string id = app::create_user(emuenv, app::default_user_name());
         app::activate_user(emuenv, id);
         emuenv.cfg.user_id = id;
         config::serialize_config(emuenv.cfg, emuenv.cfg.config_path);

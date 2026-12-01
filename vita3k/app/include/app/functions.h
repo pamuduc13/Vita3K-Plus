@@ -113,6 +113,9 @@ void request_in_process_launch(EmuEnvState &emuenv, AppLaunchRequest request);
 void load_users(EmuEnvState &emuenv);
 void save_user(EmuEnvState &emuenv, const std::string &user_id);
 std::string create_user(EmuEnvState &emuenv, const std::string &name);
+// "Vita3K_XXXX" with a random suffix: the user name is also the NP online ID, so two players
+// keeping the same default name look like the same player in ad hoc games
+std::string default_user_name();
 void delete_user(EmuEnvState &emuenv, const std::string &user_id);
 bool activate_user(EmuEnvState &emuenv, const std::string &user_id);
 

@@ -28,6 +28,8 @@
 
 #include <fmt/format.h>
 
+#include <random>
+
 namespace app {
 
 namespace {
@@ -135,6 +137,12 @@ void save_user(EmuEnvState &emuenv, const std::string &user_id) {
     const auto save_xml = user_xml.save_file((user_path / "user.xml").c_str());
     if (!save_xml)
         LOG_ERROR("Fail save xml for user id: {}, name: {}, in path: {}", user.id, user.name, user_path);
+}
+
+std::string default_user_name() {
+    std::random_device rd;
+    std::uniform_int_distribution<uint32_t> dist(0, 0xFFFF);
+    return fmt::format("Vita3K_{:04X}", dist(rd));
 }
 
 std::string create_user(EmuEnvState &emuenv, const std::string &name) {

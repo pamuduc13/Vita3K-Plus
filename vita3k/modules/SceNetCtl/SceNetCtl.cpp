@@ -287,6 +287,10 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
         std::strncpy(selfInfo.username, reinterpret_cast<const char *>(username.data()), sizeof(selfInfo.username) - 1);
         selfInfo.username[sizeof(selfInfo.username) - 1] = '\0';
 
+        // The user name is also the NP online ID games use to tell players apart
+        if (std::strcmp(selfInfo.username, "Vita3K") == 0)
+            LOG_WARN("Adhoc thread: your user name is the old default \"Vita3K\". Players with the same name look like the same player (players dropping out, rooms you can't join), so give every player a different user name.");
+
         // Notify the common dialog that the adhoc connection is established
         emuenv.common_dialog.status = SCE_COMMON_DIALOG_STATUS_FINISHED;
         emuenv.common_dialog.result = SCE_COMMON_DIALOG_RESULT_OK;

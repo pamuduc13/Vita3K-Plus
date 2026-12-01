@@ -383,7 +383,8 @@ private fun CreateUserDialog(
     onDismiss: () -> Unit,
     onCreate: (String) -> Unit
 ) {
-    var userName by rememberSaveable { mutableStateOf("Vita3K") }
+    // random suffix: the user name is also the online ID, so ad hoc players need different names
+    var userName by rememberSaveable { mutableStateOf("Vita3K_%04X".format((0..0xFFFF).random())) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

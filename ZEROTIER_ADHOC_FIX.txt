@@ -1,0 +1,10 @@
+ZeroTier / VPN adhoc fix
+
+When the adhoc address selected in Settings > Network is a virtual LAN adapter
+(ZeroTier, Tailscale, Radmin, Hamachi, Android VPN "tun0", ...), Vita3K also
+sends adhoc discovery and game broadcast packets as unicast to every host in the
+/24 subnet / every discovered peer, because broadcasts are often not delivered
+over those adapters.
+
+Usage: connect ZeroTier first, start Vita3K, pick the ZeroTier IP (tun0) as the
+adhoc address on every device. All devices must be in the same /24.

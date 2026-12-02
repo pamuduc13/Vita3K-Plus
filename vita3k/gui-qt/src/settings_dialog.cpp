@@ -533,6 +533,7 @@ void SettingsDialog::load_config() {
     m_ui->http_read_end_sleep->setValue(emuenv.cfg.http_read_end_sleep_ms);
     update_http_retry_labels();
     populate_adhoc_list();
+    m_ui->adhoc_peers->setText(QString::fromStdString(emuenv.cfg.adhoc_peers));
 
     m_ui->show_welcome->setChecked(emuenv.cfg.show_welcome);
     m_ui->warn_missing_firmware->setChecked(emuenv.cfg.warn_missing_firmware);
@@ -694,6 +695,7 @@ void SettingsDialog::build_desired_config(Config &desired) const {
     desired.http_read_end_attempts = m_ui->http_read_end_attempts->value();
     desired.http_read_end_sleep_ms = m_ui->http_read_end_sleep->value();
     desired.adhoc_addr = m_ui->adhoc_address_box->currentIndex();
+    desired.adhoc_peers = m_ui->adhoc_peers->text().trimmed().toStdString();
     desired.show_welcome = m_ui->show_welcome->isChecked();
     desired.warn_missing_firmware = m_ui->warn_missing_firmware->isChecked();
     desired.user_lang = m_ui->ui_language_box->currentData().toString().toStdString();
@@ -1452,6 +1454,7 @@ void SettingsDialog::setup_dirty_tracking() {
         connect(slider, &QSlider::valueChanged, this, [this] { mark_dirty(); });
     for (auto *list : findChildren<QListWidget *>())
         connect(list, &QListWidget::itemChanged, this, [this] { mark_dirty(); });
+    connect(m_ui->adhoc_peers, &QLineEdit::textEdited, this, [this] { mark_dirty(); });
 }
 
 void SettingsDialog::update_gpu_visibility() {

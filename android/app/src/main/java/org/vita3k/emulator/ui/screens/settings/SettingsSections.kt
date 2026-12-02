@@ -1289,6 +1289,17 @@ private fun NetworkSettingsSection(
                 )
             )
         }
+        if (!isPerApp) {
+            SettingsSubsectionTitle(title = stringResource(R.string.settings_network_adhoc_peers))
+            androidx.compose.material3.OutlinedTextField(
+                value = cfg.adhocPeers,
+                onValueChange = { value -> onUpdate { adhocPeers = value } },
+                placeholder = { Text(stringResource(R.string.settings_network_adhoc_peers_placeholder)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            SettingsNote(text = stringResource(R.string.settings_network_adhoc_peers_desc))
+        }
     }
 
     if (!isPerApp) {

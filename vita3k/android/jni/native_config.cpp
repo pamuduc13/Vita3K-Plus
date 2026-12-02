@@ -91,6 +91,7 @@ struct EmulatorConfigFields {
     jfieldID httpReadEndAttempts = nullptr;
     jfieldID httpReadEndSleepMs = nullptr;
     jfieldID adhocAddr = nullptr;
+    jfieldID adhocPeers = nullptr;
     jfieldID logImports = nullptr;
     jfieldID logExports = nullptr;
     jfieldID logActiveShaders = nullptr;
@@ -176,6 +177,7 @@ EmulatorConfigFields resolve_config_fields(JNIEnv *env) {
     fields.httpReadEndAttempts = env->GetFieldID(fields.cls, "httpReadEndAttempts", "I");
     fields.httpReadEndSleepMs = env->GetFieldID(fields.cls, "httpReadEndSleepMs", "I");
     fields.adhocAddr = env->GetFieldID(fields.cls, "adhocAddr", "I");
+    fields.adhocPeers = env->GetFieldID(fields.cls, "adhocPeers", "Ljava/lang/String;");
     fields.logImports = env->GetFieldID(fields.cls, "logImports", "Z");
     fields.logExports = env->GetFieldID(fields.cls, "logExports", "Z");
     fields.logActiveShaders = env->GetFieldID(fields.cls, "logActiveShaders", "Z");
@@ -389,6 +391,11 @@ void fill_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     env->SetIntField(obj, fields.httpReadEndAttempts, static_cast<jint>(config.http_read_end_attempts));
     env->SetIntField(obj, fields.httpReadEndSleepMs, static_cast<jint>(config.http_read_end_sleep_ms));
     env->SetIntField(obj, fields.adhocAddr, static_cast<jint>(config.adhoc_addr));
+    {
+        jstring value = env->NewStringUTF(config.adhoc_peers.c_str());
+        env->SetObjectField(obj, fields.adhocPeers, value);
+        env->DeleteLocalRef(value);
+    }
     env->SetBooleanField(obj, fields.logImports, emuenv && emuenv->kernel.debugger.log_imports);
     env->SetBooleanField(obj, fields.logExports, emuenv && emuenv->kernel.debugger.log_exports);
     env->SetBooleanField(obj, fields.logActiveShaders, current_config.log_active_shaders);
@@ -542,6 +549,15 @@ void read_config_object(JNIEnv *env, jobject obj, const EmulatorConfigFields &fi
     config.http_read_end_attempts = static_cast<int>(env->GetIntField(obj, fields.httpReadEndAttempts));
     config.http_read_end_sleep_ms = static_cast<int>(env->GetIntField(obj, fields.httpReadEndSleepMs));
     config.adhoc_addr = static_cast<int>(env->GetIntField(obj, fields.adhocAddr));
+    {
+        auto *value = reinterpret_cast<jstring>(env->GetObjectField(obj, fields.adhocPeers));
+        if (value) {
+            config.adhoc_peers = jstring_to_string(env, value);
+            env->DeleteLocalRef(value);
+        } else {
+            config.adhoc_peers.clear();
+        }
+    }
     current_config.log_active_shaders = env->GetBooleanField(obj, fields.logActiveShaders) != JNI_FALSE;
     current_config.log_uniforms = env->GetBooleanField(obj, fields.logUniforms) != JNI_FALSE;
     current_config.color_surface_debug = env->GetBooleanField(obj, fields.colorSurfaceDebug) != JNI_FALSE;

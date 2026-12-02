@@ -62,4 +62,8 @@ bool is_virtual_lan_adapter(const std::string &name);
 // the network and broadcast addresses. Subnets larger than /24 are limited to the /24 containing selfAddr.
 std::vector<uint32_t> get_subnet_unicast_targets(uint32_t selfAddr, uint32_t netMask);
 
+// Parses the "adhoc-peers" setting: IPv4 addresses separated by commas, semicolons or whitespace.
+// Returns them in network byte order, without duplicates; invalid entries are skipped.
+std::vector<uint32_t> parse_peer_addresses(const std::string &text);
+
 } // namespace net_utils

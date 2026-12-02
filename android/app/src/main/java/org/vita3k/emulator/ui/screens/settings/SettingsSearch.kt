@@ -118,6 +118,7 @@ internal fun rememberSettingsSearchEntries(
             add(entry(SettingsCategory.Network, R.string.settings_network_http_read_end_attempts, R.string.settings_network_http_read_end_attempts_desc, scope = SettingsScope.Global, keywords = "read end retry http"))
             add(entry(SettingsCategory.Network, R.string.settings_network_http_read_end_sleep, R.string.settings_network_http_read_end_sleep_desc, scope = SettingsScope.Global, keywords = "read end delay http ms"))
             add(entry(SettingsCategory.Network, R.string.settings_network_adhoc_address, R.string.settings_network_adhoc_address_desc, scope = SettingsScope.Global, keywords = "adhoc subnet local address"))
+            add(entry(SettingsCategory.Network, R.string.settings_network_adhoc_peers, R.string.settings_network_adhoc_peers_desc, scope = SettingsScope.Global, keywords = "adhoc peers zerotier vpn ip players"))
         }
         if (!isPerApp) {
             add(entry(SettingsCategory.Debug, R.string.settings_debug_log_imports, R.string.settings_debug_log_imports_desc, scope = SettingsScope.Global, keywords = "import symbols hle"))

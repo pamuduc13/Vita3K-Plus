@@ -616,7 +616,8 @@ static int send_with_virtual_lan_fanout(EmuEnvState &emuenv, const SocketPtr &so
         && ((to_in.sin_addr.s_addr == INADDR_BROADCAST) || (to_in.sin_addr.s_addr == emuenv.net.broadcastAddr));
 
     int res = sock->send_packet(msg, len, flags, reinterpret_cast<const SceNetSockaddr *>(&to_in), tolen);
-    if (!is_broadcast || !emuenv.net.virtualLan)
+    // also fan out on other networks when the user listed peers by hand (Adhoc Peers setting)
+    if (!is_broadcast || (!emuenv.net.virtualLan && emuenv.cfg.adhoc_peers.empty()))
         return res;
 
     std::vector<uint32_t> peers;

@@ -2788,6 +2788,20 @@ QGroupBox[flat=&quot;true&quot;]::title {
                    <item>
                     <widget class="QComboBox" name="subnet_mask_box"/>
                    </item>
+                   <item>
+                    <widget class="QLabel" name="label_adhoc_peers">
+                     <property name="text">
+                      <string>Ad-Hoc Peers (other players' IPs, comma separated):</string>
+                     </property>
+                    </widget>
+                   </item>
+                   <item>
+                    <widget class="QLineEdit" name="adhoc_peers">
+                     <property name="placeholderText">
+                      <string>172.28.94.187, 172.28.214.119</string>
+                     </property>
+                    </widget>
+                   </item>
                   </layout>
                  </widget>
                 </item>

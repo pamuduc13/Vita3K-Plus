@@ -525,4 +525,30 @@ std::vector<uint32_t> get_subnet_unicast_targets(uint32_t selfAddr, uint32_t net
     return targets;
 }
 
+std::vector<uint32_t> parse_peer_addresses(const std::string &text) {
+    std::vector<uint32_t> addrs;
+    std::string token;
+    const auto flush = [&]() {
+        if (token.empty())
+            return;
+        uint32_t addr = 0;
+        if (inet_pton(AF_INET, token.c_str(), &addr) == 1) {
+            if ((addr != 0) && (addr != INADDR_BROADCAST) && (std::find(addrs.begin(), addrs.end(), addr) == addrs.end()))
+                addrs.push_back(addr);
+        } else {
+            LOG_WARN("Ignoring invalid adhoc peer address '{}'", token);
+        }
+        token.clear();
+    };
+
+    for (const char c : text) {
+        if ((c == ',') || (c == ';') || std::isspace(static_cast<unsigned char>(c)))
+            flush();
+        else
+            token.push_back(c);
+    }
+    flush();
+    return addrs;
+}
+
 } // namespace net_utils

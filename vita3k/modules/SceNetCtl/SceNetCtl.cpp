@@ -340,6 +340,13 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
         const auto sweep_targets = virtual_lan ? net_utils::get_subnet_unicast_targets(emuenv.net.netAddr, emuenv.net.netMask) : std::vector<uint32_t>{};
         if (virtual_lan)
             LOG_INFO("Adhoc thread: virtual LAN adapter detected, unicast discovery to {} addresses", sweep_targets.size());
+
+        // Addresses from the "Adhoc Peers" setting: contacted every second whatever their subnet, so players
+        // who can't find each other otherwise (different /24 of a ZeroTier /16, routed VPNs...) still do
+        std::vector<uint32_t> manual_peers = net_utils::parse_peer_addresses(emuenv.cfg.adhoc_peers);
+        std::erase(manual_peers, emuenv.net.netAddr);
+        if (!manual_peers.empty())
+            LOG_INFO("Adhoc thread: {} address(es) from the Adhoc Peers setting", manual_peers.size());
         uint64_t lastSweepTicks = 0;
         bool first_sweep = true;
         const auto send_info_to = [&](uint32_t addr) {
@@ -406,6 +413,10 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
                 // addresses heard of but not confirmed yet, so they can add us
                 for (const auto addr : candidates)
                     send_info_to(addr);
+                for (const auto addr : manual_peers) {
+                    if (std::find(known_peers.begin(), known_peers.end(), addr) == known_peers.end())
+                        send_info_to(addr);
+                }
                 // tell each peer about the other peers we know
                 if (known_peers.size() > 1) {
                     for (const auto addr : known_peers)

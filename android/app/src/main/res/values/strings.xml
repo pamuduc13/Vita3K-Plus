@@ -510,6 +510,9 @@
     <string name="settings_network_adhoc_address">Ad-Hoc Address</string>
     <string name="settings_network_adhoc_address_desc">Select the IP address to be used in adhoc networking.</string>
     <string name="settings_network_subnet_mask_value">Subnet Mask: %1$s</string>
+    <string name="settings_network_adhoc_peers">Ad-Hoc Peers</string>
+    <string name="settings_network_adhoc_peers_placeholder">172.28.94.187, 172.28.193.220</string>
+    <string name="settings_network_adhoc_peers_desc">IP addresses of the other players (for example their ZeroTier IPs), separated by commas. Vita3K contacts them directly, so players find each other even when their addresses are far apart (different third number) or broadcasts don\'t work. Restart the game after changing it.</string>
 
     <!-- Settings — Controls tab -->
     <string name="settings_controls_show">Show On-Screen Controls</string>

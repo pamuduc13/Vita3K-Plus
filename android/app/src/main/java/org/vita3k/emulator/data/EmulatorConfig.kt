@@ -70,6 +70,7 @@ class EmulatorConfig {
     @JvmField var httpReadEndAttempts: Int = 10
     @JvmField var httpReadEndSleepMs: Int = 250
     @JvmField var adhocAddr: Int = 0
+    @JvmField var adhocPeers: String = ""
 
     // Debug
     @JvmField var logImports: Boolean = false
@@ -149,6 +150,7 @@ class EmulatorConfig {
         config.httpReadEndAttempts = httpReadEndAttempts
         config.httpReadEndSleepMs = httpReadEndSleepMs
         config.adhocAddr = adhocAddr
+        config.adhocPeers = adhocPeers
         config.logImports = logImports
         config.logExports = logExports
         config.logActiveShaders = logActiveShaders
@@ -228,6 +230,7 @@ class EmulatorConfig {
             httpReadEndAttempts == other.httpReadEndAttempts &&
             httpReadEndSleepMs == other.httpReadEndSleepMs &&
             adhocAddr == other.adhocAddr &&
+            adhocPeers == other.adhocPeers &&
             logImports == other.logImports &&
             logExports == other.logExports &&
             logActiveShaders == other.logActiveShaders &&
@@ -304,6 +307,7 @@ class EmulatorConfig {
         result = 31 * result + httpReadEndAttempts
         result = 31 * result + httpReadEndSleepMs
         result = 31 * result + adhocAddr
+        result = 31 * result + adhocPeers.hashCode()
         result = 31 * result + logImports.hashCode()
         result = 31 * result + logExports.hashCode()
         result = 31 * result + logActiveShaders.hashCode()

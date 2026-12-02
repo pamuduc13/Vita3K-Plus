@@ -8,3 +8,7 @@ over those adapters.
 
 Usage: connect ZeroTier first, start Vita3K, pick the ZeroTier IP (tun0) as the
 adhoc address on every device. All devices must be in the same /24.
+
+macOS: memory mapping (double buffer) is now enabled with MoltenVK so shader
+stores work (fixes invisible characters in J-Stars Victory VS+). If a game has
+problems, set Settings > GPU > Memory mapping to Disabled.

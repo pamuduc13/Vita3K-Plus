@@ -24,6 +24,7 @@
 #include <util/lock_and_find.h>
 #include <util/net_utils.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -520,11 +521,40 @@ EXPORT(int, sceNetRecv, int sid, void *buf, unsigned int len, int flags) {
     RET_NET_ERRNO(sock ? sock->recv_packet(buf, len, flags, nullptr, 0) : SCE_NET_ERROR_EBADF);
 }
 
+// On virtual LANs players in another /24 of the network can't find each other with the subnet sweep and
+// broadcasts don't cross the VPN. When the game receives adhoc traffic from an address that isn't a known
+// peer yet (relayed through the host, for example), remember it so the adhoc thread contacts it.
+static void note_virtual_lan_sender(EmuEnvState &emuenv, const SocketPtr &sock, const SceNetSockaddr *from) {
+    if (!emuenv.net.virtualLan || !from)
+        return;
+    if ((sock->sce_type != SCE_NET_SOCK_DGRAM_P2P) && (sock->sce_type != SCE_NET_SOCK_STREAM_P2P))
+        return;
+
+    const auto *from_in = reinterpret_cast<const SceNetSockaddrIn *>(from);
+    const uint32_t addr = from_in->sin_addr.s_addr;
+    if ((addr == 0) || (addr == INADDR_BROADCAST) || (addr == emuenv.net.netAddr) || (addr == emuenv.net.broadcastAddr))
+        return;
+    // only addresses of the virtual network itself
+    if ((addr & emuenv.net.netMask) != (emuenv.net.netAddr & emuenv.net.netMask))
+        return;
+
+    std::lock_guard<std::mutex> lock(emuenv.netctl.mutex);
+    const bool known = std::any_of(emuenv.netctl.adhocPeers.begin(), emuenv.netctl.adhocPeers.end(),
+        [addr](const SceNetCtlAdhocPeerInfo &peer) { return peer.addr.s_addr == addr; });
+    if (!known)
+        emuenv.netctl.adhocCandidates[addr] = std::chrono::steady_clock::now();
+}
+
 EXPORT(int, sceNetRecvfrom, int sid, void *buf, unsigned int len, int flags, SceNetSockaddr *from, unsigned int *fromlen) {
     TRACY_FUNC(sceNetRecvfrom, sid, buf, len, flags, from, fromlen);
     auto sock = lock_and_find(sid, emuenv.net.socks, emuenv.kernel.mutex);
+    if (!sock)
+        RET_NET_ERRNO(SCE_NET_ERROR_EBADF);
 
-    RET_NET_ERRNO(sock ? sock->recv_packet(buf, len, flags, from, fromlen) : SCE_NET_ERROR_EBADF);
+    const int res = sock->recv_packet(buf, len, flags, from, fromlen);
+    if (res > 0)
+        note_virtual_lan_sender(emuenv, sock, from);
+    RET_NET_ERRNO(res);
 }
 
 EXPORT(int, sceNetRecvmsg) {

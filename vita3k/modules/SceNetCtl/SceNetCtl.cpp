@@ -30,6 +30,11 @@
 #include <util/lock_and_find.h>
 #include <util/net_utils.h>
 
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstring>
+
 #include <util/tracy.h>
 TRACY_MODULE_NAME(SceNetCtl);
 
@@ -135,6 +140,26 @@ struct SceNetCtlIfStat {
     SceRtcTick resetTick;
     SceUInt32 reserved[8];
 };
+
+// Virtual LAN peer exchange between Vita3K instances, sent on the adhoc auth port next to the peer info.
+// Each player tells its peers which other peers it knows, so two players that can only both reach a third
+// one (e.g. two phones in different /24 of a ZeroTier network, joining a PC) still find each other.
+// Its size (8 + 4 * count, at most 72 bytes) never matches SceNetCtlAdhocPeerInfo, so builds without it,
+// which only accept packets of exactly that size, ignore it.
+static constexpr char ADHOC_PEER_LIST_MAGIC[4] = { 'V', '3', 'P', 'L' };
+static constexpr uint32_t ADHOC_PEER_LIST_MAX = 16;
+struct AdhocPeerListPacket {
+    char magic[4];
+    uint32_t count; // network byte order
+    uint32_t addrs[ADHOC_PEER_LIST_MAX]; // IPv4 addresses, network byte order
+};
+static_assert(sizeof(AdhocPeerListPacket) == 8 + 4 * ADHOC_PEER_LIST_MAX);
+static_assert(sizeof(AdhocPeerListPacket) < sizeof(SceNetCtlAdhocPeerInfo), "the peer list must never look like a peer info");
+
+static bool is_virtual_lan_peer_addr(const EmuEnvState &emuenv, uint32_t addr) {
+    return (addr != 0) && (addr != INADDR_BROADCAST) && (addr != emuenv.net.netAddr) && (addr != emuenv.net.broadcastAddr)
+        && ((addr & emuenv.net.netMask) == (emuenv.net.netAddr & emuenv.net.netMask));
+}
 
 static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
     LOG_INFO("Adhoc thread started");
@@ -322,6 +347,25 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
             unicast_to.sin_addr.s_addr = addr;
             snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&unicast_to, sizeof(unicast_to));
         };
+        const auto send_peer_list_to = [&](uint32_t addr, const std::vector<uint32_t> &peers) {
+            AdhocPeerListPacket packet{};
+            std::memcpy(packet.magic, ADHOC_PEER_LIST_MAGIC, sizeof(packet.magic));
+            uint32_t count = 0;
+            for (const auto peer : peers) {
+                if ((peer == addr) || (count == ADHOC_PEER_LIST_MAX))
+                    continue;
+                packet.addrs[count++] = peer;
+            }
+            if (count == 0)
+                return;
+            packet.count = htonl(count);
+            SceNetSockaddrIn unicast_to = to;
+            unicast_to.sin_addr.s_addr = addr;
+            snd_sock->send_packet(&packet, 8 + 4 * count, 0, (SceNetSockaddr *)&unicast_to, sizeof(unicast_to));
+        };
+
+        // Candidates (NetCtlState::adhocCandidates) are contacted for this long after we last heard of them
+        constexpr auto CANDIDATE_LIFETIME = std::chrono::seconds(30);
 
         uint64_t lastSendTicks = rtc_get_ticks(emuenv.kernel.base_tick.tick) - emuenv.kernel.start_tick - SEND_INTERVAL_USEC;
         while (emuenv.netctl.adhocCondVarReady.load()) {
@@ -336,9 +380,21 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
                     }),
                 emuenv.netctl.adhocPeers.end());
             std::vector<uint32_t> known_peers;
+            std::vector<uint32_t> candidates;
             if (virtual_lan) {
                 for (const auto &peer : emuenv.netctl.adhocPeers)
                     known_peers.push_back(peer.addr.s_addr);
+
+                const auto now = std::chrono::steady_clock::now();
+                auto &pending = emuenv.netctl.adhocCandidates;
+                for (auto it = pending.begin(); it != pending.end();) {
+                    if (now - it->second > CANDIDATE_LIFETIME) {
+                        it = pending.erase(it);
+                    } else {
+                        candidates.push_back(it->first);
+                        ++it;
+                    }
+                }
             }
             peers_lock.unlock();
 
@@ -347,6 +403,14 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
                 snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&to, sizeof(to));
                 for (const auto addr : known_peers)
                     send_info_to(addr);
+                // addresses heard of but not confirmed yet, so they can add us
+                for (const auto addr : candidates)
+                    send_info_to(addr);
+                // tell each peer about the other peers we know
+                if (known_peers.size() > 1) {
+                    for (const auto addr : known_peers)
+                        send_peer_list_to(addr, known_peers);
+                }
                 lastSendTicks = currentTicks;
             }
 
@@ -361,9 +425,15 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
             // Wait for incoming packets
             SceNetSockaddrIn fromAddr{};
             auto fromlen = uint32_t(sizeof(fromAddr));
-            SceNetCtlAdhocPeerInfo peerInfo{};
-            const auto res = rcv_sock->recv_packet(&peerInfo, sizeof(SceNetCtlAdhocPeerInfo), 0, (SceNetSockaddr *)&fromAddr, &fromlen);
-            if ((res > 0) && (res == sizeof(SceNetCtlAdhocPeerInfo)) && (fromAddr.sin_addr.s_addr != emuenv.net.netAddr)) {
+            std::array<uint8_t, 256> packet{};
+            const auto res = rcv_sock->recv_packet(packet.data(), static_cast<unsigned int>(packet.size()), 0, (SceNetSockaddr *)&fromAddr, &fromlen);
+            if ((res <= 0) || (fromAddr.sin_addr.s_addr == emuenv.net.netAddr))
+                continue;
+
+            if (res == sizeof(SceNetCtlAdhocPeerInfo)) {
+                SceNetCtlAdhocPeerInfo peerInfo{};
+                std::memcpy(&peerInfo, packet.data(), sizeof(peerInfo));
+
                 std::lock_guard<std::mutex> lock(emuenv.netctl.mutex);
                 auto peerIt = std::find_if(
                     emuenv.netctl.adhocPeers.begin(),
@@ -373,16 +443,41 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
                     });
 
                 if (peerIt != emuenv.netctl.adhocPeers.end()) {
-                    // If the peer is already in the list, update its lastRecv time
+                    // Already known: refresh it, the player may have changed its name
+                    peerIt->npId = peerInfo.npId;
+                    peerIt->appVer = peerInfo.appVer;
+                    peerIt->isValidNpId = peerInfo.isValidNpId;
+                    std::memcpy(peerIt->username, peerInfo.username, sizeof(peerIt->username));
+                    peerIt->username[sizeof(peerIt->username) - 1] = '\0';
                     peerIt->lastRecv = currentTicks;
                 } else {
                     // Add the peer info to the list if the packet is a valid peer info packet
                     peerInfo.lastRecv = currentTicks;
                     // Use the address the packet really came from (the sender may report another interface)
                     peerInfo.addr.s_addr = fromAddr.sin_addr.s_addr;
+                    peerInfo.username[sizeof(peerInfo.username) - 1] = '\0';
                     emuenv.netctl.adhocPeers.push_back(peerInfo);
+                    emuenv.netctl.adhocCandidates.erase(fromAddr.sin_addr.s_addr);
                     const auto peer_ip = ntohl(fromAddr.sin_addr.s_addr);
-                    LOG_INFO("Adhoc thread: found peer {}.{}.{}.{}", (peer_ip >> 24) & 0xFF, (peer_ip >> 16) & 0xFF, (peer_ip >> 8) & 0xFF, peer_ip & 0xFF);
+                    LOG_INFO("Adhoc thread: found peer {}.{}.{}.{} ({})", (peer_ip >> 24) & 0xFF, (peer_ip >> 16) & 0xFF, (peer_ip >> 8) & 0xFF, peer_ip & 0xFF, peerInfo.username);
+                }
+            } else if (virtual_lan && (res >= 8) && (std::memcmp(packet.data(), ADHOC_PEER_LIST_MAGIC, sizeof(ADHOC_PEER_LIST_MAGIC)) == 0)) {
+                AdhocPeerListPacket peer_list{};
+                std::memcpy(&peer_list, packet.data(), std::min<size_t>(static_cast<size_t>(res), sizeof(peer_list)));
+                const uint32_t count = ntohl(peer_list.count);
+                if ((count > ADHOC_PEER_LIST_MAX) || (static_cast<uint32_t>(res) != 8 + 4 * count))
+                    continue;
+
+                std::lock_guard<std::mutex> lock(emuenv.netctl.mutex);
+                const auto now = std::chrono::steady_clock::now();
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint32_t addr = peer_list.addrs[i];
+                    if (!is_virtual_lan_peer_addr(emuenv, addr))
+                        continue;
+                    const bool known = std::any_of(emuenv.netctl.adhocPeers.begin(), emuenv.netctl.adhocPeers.end(),
+                        [addr](const SceNetCtlAdhocPeerInfo &peer) { return peer.addr.s_addr == addr; });
+                    if (!known)
+                        emuenv.netctl.adhocCandidates[addr] = now;
                 }
             }
         }
@@ -411,6 +506,7 @@ EXPORT(int, sceNetCtlAdhocDisconnect) {
 
     const std::lock_guard<std::mutex> lock(emuenv.netctl.mutex);
     emuenv.netctl.adhocPeers.clear();
+    emuenv.netctl.adhocCandidates.clear();
     emuenv.netctl.adhocCondVarReady = false;
     emuenv.netctl.adhocCondVar.notify_all();
 

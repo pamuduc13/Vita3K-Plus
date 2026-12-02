@@ -23,6 +23,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -54,6 +55,10 @@ struct NetCtlState {
     std::array<SceNetCtlCallback, 8> adhocCallbacks;
     std::array<SceNetCtlCallback, 8> callbacks;
     std::vector<SceNetCtlAdhocPeerInfo> adhocPeers;
+    // Virtual LAN: addresses we heard from (game traffic, peer lists from other players) that are not
+    // confirmed peers yet. The adhoc thread sends them our peer info so they can add us too.
+    // Value: when the address was last heard of.
+    std::map<uint32_t, std::chrono::steady_clock::time_point> adhocCandidates;
     bool inited = false;
     std::thread adhocThread;
     std::atomic<bool> adhocCondVarReady = false;
@@ -77,6 +82,7 @@ struct NetCtlState {
         adhocCallbacks.fill({ 0, 0 });
         callbacks.fill({ 0, 0 });
         adhocPeers.clear();
+        adhocCandidates.clear();
         adhocState = SCE_NET_CTL_STATE_DISCONNECTED;
         adhocEvent = SCE_NET_CTL_EVENT_TYPE_NONE;
         lastNotifiedAdhocEvent = SCE_NET_CTL_EVENT_TYPE_NONE;

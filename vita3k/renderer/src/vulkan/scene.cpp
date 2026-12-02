@@ -291,7 +291,21 @@ static void bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
 
     for (int i = 0; i < max_stream_idx; i++) {
         if (state.vertex_streams[i].data) {
-            if (context.state.features.enable_memory_mapping) {
+#ifdef __APPLE__
+            // Metal only allows strides that are a multiple of 4: copy and restride these streams even with memory mapping
+            const bool apple_restride_mapped = context.state.features.enable_memory_mapping
+                && (vertex_program.streams[i].stride % 4 != 0) && (state.vertex_streams[i].size > 0);
+            if (apple_restride_mapped) {
+                const uint8_t *stream = state.vertex_streams[i].data.get(mem);
+                uint32_t stream_size = static_cast<uint32_t>(state.vertex_streams[i].size);
+                restride_stream(stream, stream_size, vertex_program.streams[i].stride);
+                context.vertex_stream_ring_buffer.allocate(context.prerender_cmd, stream_size, stream);
+                context.vertex_stream_offsets[i] = context.vertex_stream_ring_buffer.data_offset;
+                context.vertex_stream_buffers[i] = context.vertex_stream_ring_buffer.handle();
+                delete[] stream;
+            } else
+#endif
+                if (context.state.features.enable_memory_mapping) {
                 auto [buffer, offset] = context.state.get_matching_mapping(state.vertex_streams[i].data.cast<void>());
 
                 context.vertex_stream_offsets[i] = offset;

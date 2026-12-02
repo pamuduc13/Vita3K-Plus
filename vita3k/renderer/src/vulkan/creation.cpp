@@ -56,6 +56,10 @@ VKContext::VKContext(VKState &state, MemState &mem)
     if (state.features.enable_memory_mapping) {
         // use the default buffer
         std::fill_n(vertex_stream_buffers, SCE_GXM_MAX_VERTEX_STREAMS, state.default_buffer.buffer);
+#ifdef __APPLE__
+        // Metal needs vertex strides to be a multiple of 4, such streams are copied and restrided into this ring buffer
+        vertex_stream_ring_buffer.create();
+#endif
 
         // also initialize the gpu wait thread
         gpu_request_wait_thread = std::thread(&VKContext::wait_thread_function, this, std::ref(mem));

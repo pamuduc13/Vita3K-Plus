@@ -710,8 +710,10 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         support_memory_mapping &= support_standard_layout;
 
 #ifdef __APPLE__
-        // we need to make a copy of the vertex buffer for moltenvk, so disable memory mapping
-        support_memory_mapping = false;
+        // Memory mapping is needed for shader stores (used by many games to write skinned/animated vertices,
+        // without it characters can be invisible). MoltenVK supports buffer device address on Apple GPUs.
+        // Vertex streams with a stride that is not a multiple of 4 are still copied/restrided (see bind_vertex_streams).
+        LOG_INFO("MoltenVK memory mapping support: buffer device address {}, standard layout {}", support_buffer_device_address, support_standard_layout);
 #endif
 
 #ifdef __ANDROID__
@@ -725,7 +727,12 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             // No additional check needed for these methods
             mapping_method = MappingMethod::DoubleBuffer;
             supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::DoubleBuffer));
+#ifdef __APPLE__
+            // only double buffer is supported with MoltenVK (restriding odd vertex strides relies on it)
+            support_external_memory = false;
+#else
             supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::PageTable));
+#endif
 
             if (support_external_memory) {
                 // disable this extension on GPUs with an alignment requirement higher than 4096 (should only
@@ -1634,7 +1641,6 @@ std::string_view VKState::get_gpu_name() {
 static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, const bool has_properties2, const uint32_t instance_api_version, const vk::detail::DispatchLoaderDynamic &dispatch) {
     int mask = (1 << static_cast<int>(MappingMethod::Disabled));
 
-#ifndef __APPLE__
     if (has_properties2) {
         bool support_buffer_device_address = false;
         bool support_standard_layout = false;
@@ -1685,7 +1691,12 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
 
         if (support_memory_mapping) {
             mask |= (1 << static_cast<int>(MappingMethod::DoubleBuffer));
+#ifdef __APPLE__
+            // only double buffer is supported with MoltenVK
+            support_external_memory = false;
+#else
             mask |= (1 << static_cast<int>(MappingMethod::PageTable));
+#endif
 
             if (support_external_memory) {
                 auto props = gpu.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceExternalMemoryHostPropertiesEXT>(dispatch);
@@ -1701,7 +1712,6 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
 #endif
         }
     }
-#endif // !__APPLE__
 
     return mask;
 }

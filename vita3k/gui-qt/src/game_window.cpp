@@ -22,6 +22,7 @@
 #include <config/config.h>
 #include <config/state.h>
 #include <config/version.h>
+#include <ctrl/state.h>
 #include <dialog/state.h>
 #include <display/state.h>
 #include <ime/state.h>
@@ -32,6 +33,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QCursor>
 #include <QGuiApplication>
 #include <QInputMethod>
 #include <QInputMethodEvent>
@@ -491,6 +493,10 @@ void GameWindow::update_mouse_position(QMouseEvent *e) {
 }
 
 void GameWindow::mousePressEvent(QMouseEvent *e) {
+    if (m_mouse_look) {
+        set_mouse_look_button(e->button(), true);
+        return;
+    }
     update_mouse_position(e);
     auto &touch = m_emuenv.touch;
     if (e->button() == Qt::LeftButton)
@@ -500,6 +506,10 @@ void GameWindow::mousePressEvent(QMouseEvent *e) {
 }
 
 void GameWindow::mouseReleaseEvent(QMouseEvent *e) {
+    if (m_mouse_look) {
+        set_mouse_look_button(e->button(), false);
+        return;
+    }
     update_mouse_position(e);
     auto &touch = m_emuenv.touch;
     if (e->button() == Qt::LeftButton)
@@ -509,6 +519,18 @@ void GameWindow::mouseReleaseEvent(QMouseEvent *e) {
 }
 
 void GameWindow::mouseMoveEvent(QMouseEvent *e) {
+    if (m_mouse_look) {
+        const QPointF delta = e->position() - QPointF(mouse_look_center());
+        if (delta.isNull())
+            return; // the event caused by recentering the cursor
+        {
+            std::lock_guard<std::mutex> lock(m_emuenv.ctrl.mutex);
+            m_emuenv.ctrl.mouse_look.pending_dx += static_cast<float>(delta.x());
+            m_emuenv.ctrl.mouse_look.pending_dy += static_cast<float>(delta.y());
+        }
+        recenter_mouse_look_cursor();
+        return;
+    }
     update_mouse_position(e);
 }
 
@@ -520,6 +542,58 @@ void GameWindow::focusOutEvent(QFocusEvent *) {
     m_emuenv.touch.renderer_focused = false;
     m_emuenv.touch.mouse_button_left = false;
     m_emuenv.touch.mouse_button_right = false;
+    // give the cursor back when switching to another window
+    set_mouse_look(false);
+}
+
+QPoint GameWindow::mouse_look_center() const {
+    return QPoint(width() / 2, height() / 2);
+}
+
+void GameWindow::recenter_mouse_look_cursor() {
+    QCursor::setPos(screen(), mapToGlobal(mouse_look_center()));
+}
+
+void GameWindow::set_mouse_look_button(Qt::MouseButton button, bool pressed) {
+    std::lock_guard<std::mutex> lock(m_emuenv.ctrl.mutex);
+    auto &mouse_look = m_emuenv.ctrl.mouse_look;
+    if (button == Qt::LeftButton)
+        mouse_look.left_button = pressed;
+    else if (button == Qt::RightButton)
+        mouse_look.right_button = pressed;
+}
+
+void GameWindow::toggle_mouse_look() {
+    set_mouse_look(!m_mouse_look);
+}
+
+void GameWindow::set_mouse_look(bool enabled) {
+    if (enabled == m_mouse_look)
+        return;
+    if (enabled && !isActive())
+        return;
+
+    m_mouse_look = enabled;
+    {
+        std::lock_guard<std::mutex> lock(m_emuenv.ctrl.mutex);
+        auto &mouse_look = m_emuenv.ctrl.mouse_look;
+        mouse_look = {};
+        mouse_look.active = enabled;
+    }
+
+    if (enabled) {
+        // stop any touch the mouse was doing
+        m_emuenv.touch.mouse_button_left = false;
+        m_emuenv.touch.mouse_button_right = false;
+        setCursor(Qt::BlankCursor);
+        setMouseGrabEnabled(true);
+        recenter_mouse_look_cursor();
+    } else {
+        setMouseGrabEnabled(false);
+        unsetCursor();
+    }
+    LOG_INFO("Mouse look {}", enabled ? "enabled" : "disabled");
+    update_window_title();
 }
 
 void GameWindow::toggle_fullscreen() {
@@ -540,11 +614,12 @@ void GameWindow::update_window_title() {
         : "";
     const auto x = m_emuenv.display.next_rendered_frame.image_size.x * cc.resolution_multiplier;
     const auto y = m_emuenv.display.next_rendered_frame.image_size.y * cc.resolution_multiplier;
-    const std::string title = fmt::format("{} ({}) | {} | {} FPS ({} ms) | {}x{}{} | {}",
+    const std::string title = fmt::format("{} ({}) | {} | {} FPS ({} ms) | {}x{}{} | {}{}",
         m_emuenv.current_app_title, m_emuenv.io.title_id,
         m_title_backend_renderer,
         m_emuenv.fps, m_emuenv.ms_per_frame,
-        x, y, af, cc.screen_filter);
+        x, y, af, cc.screen_filter,
+        m_mouse_look ? " | Mouse look" : "");
 
     setTitle(QString::fromStdString(title));
 }

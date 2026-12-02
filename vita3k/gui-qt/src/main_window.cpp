@@ -1030,6 +1030,12 @@ std::optional<AppLaunchRequest> MainWindow::boot_game_once(const AppLaunchReques
     connect(m_kb_filter, &CtrlKeyboardFilter::screenshot_requested,
         this, [this]() { take_screenshot(emuenv); });
 
+    connect(m_kb_filter, &CtrlKeyboardFilter::mouse_look_toggled,
+        this, [this]() {
+            if (m_game_window)
+                m_game_window->toggle_mouse_look();
+        });
+
     if (auto next_request = take_pending_app_launch_request()) {
         on_game_closed();
         return next_request;

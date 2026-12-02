@@ -25,6 +25,8 @@
 #include <kernel/state.h>
 #include <util/log.h>
 
+#include <cmath>
+
 static int reserve_port(CtrlState &state) {
     for (int i = 0; i < SCE_CTRL_MAX_WIRELESS_NUM; i++) {
         if (state.free_ports[i]) {
@@ -136,6 +138,63 @@ static void apply_keyboard(uint32_t *buttons, float axes[4], bool ext, EmuEnvSta
     axes[1] += kb.axes[1];
     axes[2] += kb.axes[2];
     axes[3] += kb.axes[3];
+}
+
+// Mouse speed (window pixels per second) that gives a full right stick deflection at 1.0x sensitivity
+static constexpr float MOUSE_LOOK_FULL_SPEED = 1500.f;
+// Games ignore small stick values, so any mouse motion starts just past a typical stick deadzone
+static constexpr float MOUSE_LOOK_DEADZONE = 0.12f;
+// Shortest time between two stick updates, so frequent reads don't see single-event bursts
+static constexpr float MOUSE_LOOK_MIN_DT = 0.008f;
+
+static float mouse_speed_to_stick(float speed, float sensitivity) {
+    const float value = speed * sensitivity / MOUSE_LOOK_FULL_SPEED;
+    const float magnitude = (std::min)(std::abs(value), 1.f);
+    if (magnitude < 0.001f)
+        return 0.f;
+    const float boosted = MOUSE_LOOK_DEADZONE + (1.f - MOUSE_LOOK_DEADZONE) * magnitude;
+    return value < 0.f ? -boosted : boosted;
+}
+
+// Called with CtrlState::mutex held
+static void apply_mouse_look(uint32_t *buttons, float axes[4], bool ext, EmuEnvState &emuenv) {
+    auto &mouse_look = emuenv.ctrl.mouse_look;
+    if (!mouse_look.active)
+        return;
+
+    if (mouse_look.left_button)
+        *buttons |= ext ? SCE_CTRL_R1 : SCE_CTRL_R;
+    if (mouse_look.right_button)
+        *buttons |= ext ? SCE_CTRL_L1 : SCE_CTRL_L;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (mouse_look.last_update == std::chrono::steady_clock::time_point{})
+        mouse_look.last_update = now;
+    const float dt = std::chrono::duration<float>(now - mouse_look.last_update).count();
+    if (dt >= MOUSE_LOOK_MIN_DT) {
+        // average over at most 100ms so a long pause between reads doesn't make the motion vanish
+        const float window = (std::min)(dt, 0.1f);
+        const float sensitivity = (std::max)(emuenv.cfg.mouse_look_sensitivity, 0.01f);
+        const float target_x = mouse_speed_to_stick(mouse_look.pending_dx / window, sensitivity);
+        float target_y = mouse_speed_to_stick(mouse_look.pending_dy / window, sensitivity);
+        if (emuenv.cfg.mouse_look_invert_y)
+            target_y = -target_y;
+
+        mouse_look.pending_dx = 0.f;
+        mouse_look.pending_dy = 0.f;
+        mouse_look.last_update = now;
+
+        // smooth the output: mouse events don't line up with the game's reads
+        mouse_look.stick_x += (target_x - mouse_look.stick_x) * 0.6f;
+        mouse_look.stick_y += (target_y - mouse_look.stick_y) * 0.6f;
+        if (std::abs(mouse_look.stick_x) < 0.01f)
+            mouse_look.stick_x = 0.f;
+        if (std::abs(mouse_look.stick_y) < 0.01f)
+            mouse_look.stick_y = 0.f;
+    }
+
+    axes[2] += mouse_look.stick_x;
+    axes[3] += mouse_look.stick_y;
 }
 
 static std::array<ControllerBinding, 13> get_controller_bindings(EmuEnvState &emuenv) {
@@ -263,6 +322,7 @@ static void retrieve_ctrl_data(EmuEnvState &emuenv, int port, bool is_v2, bool n
     if (emuenv.cfg.current_config.pstv_mode) {
         if (port == 1) {
             apply_keyboard(&buttons, axes.data(), is_v2, emuenv);
+            apply_mouse_look(&buttons, axes.data(), is_v2, emuenv);
         }
         for (const auto &[_, controller] : state.controllers) {
             if (controller.port + 1 == port) {
@@ -273,6 +333,7 @@ static void retrieve_ctrl_data(EmuEnvState &emuenv, int port, bool is_v2, bool n
     } else if (port == 1) {
         // If not in PSTV mode, every controller input is considered as a port 1 input
         apply_keyboard(&buttons, axes.data(), is_v2, emuenv);
+        apply_mouse_look(&buttons, axes.data(), is_v2, emuenv);
         for (const auto &[_, controller] : state.controllers) {
             apply_controller(emuenv, &buttons, axes.data(), controller.controller.get(), is_v2);
         }

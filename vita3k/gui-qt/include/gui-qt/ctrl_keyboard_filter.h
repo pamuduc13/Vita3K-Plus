@@ -36,6 +36,7 @@ signals:
     void toggle_touch_pressed();
     void texture_replacement_toggled();
     void screenshot_requested();
+    void mouse_look_toggled();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

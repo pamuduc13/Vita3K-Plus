@@ -131,7 +131,13 @@ private:
         QPushButton *btn_alt_pinch_in_alt = nullptr;
         QPushButton *btn_alt_pinch_out = nullptr;
         QPushButton *btn_alt_pinch_out_alt = nullptr;
+        QPushButton *btn_mouse_look = nullptr;
+        QPushButton *btn_mouse_look_alt = nullptr;
         QPushButton *btn_reset = nullptr;
+
+        QSlider *slider_mouse_look_sensitivity = nullptr;
+        QLabel *lbl_mouse_look_sensitivity_value = nullptr;
+        QCheckBox *chk_mouse_look_invert_y = nullptr;
     };
 
     struct ControllerButtonBinding {
@@ -200,6 +206,7 @@ private:
     void refresh_shared_controller_settings();
     void set_analog_multiplier(float value);
     void set_motion_disabled(bool disabled);
+    void refresh_mouse_look_settings();
 
     void init_keyboard_bindings();
     void refresh_all_keyboard_labels();

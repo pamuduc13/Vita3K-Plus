@@ -85,10 +85,19 @@ bool CtrlKeyboardFilter::eventFilter(QObject *watched, QEvent *event) {
         if (pressed && matches(cfg.keyboard_take_screenshot, cfg.keyboard_take_screenshot_alt))
             emit screenshot_requested();
 
+        if (pressed && matches(cfg.keyboard_toggle_mouse_look, cfg.keyboard_toggle_mouse_look_alt))
+            emit mouse_look_toggled();
+
         return false;
     }
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonRelease: {
+        {
+            // mouse buttons are L/R while mouse look is on, not overlay clicks
+            std::lock_guard<std::mutex> lock(m_emuenv.ctrl.mutex);
+            if (m_emuenv.ctrl.mouse_look.active)
+                return false;
+        }
         auto *me = static_cast<QMouseEvent *>(event);
         if (me->button() == Qt::LeftButton) {
             int w = 1, h = 1;

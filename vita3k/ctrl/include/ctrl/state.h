@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -60,6 +61,21 @@ struct VirtualKeyboardState {
     float axes[4] = {};
 };
 
+// Desktop mouse look: relative mouse motion drives the right stick, mouse buttons press L/R.
+// The GUI thread fills the inputs and the ctrl read consumes them, both under CtrlState::mutex.
+struct MouseLookState {
+    bool active = false;
+    float pending_dx = 0.f; // mouse motion (window pixels) since the last stick update
+    float pending_dy = 0.f;
+    bool left_button = false;
+    bool right_button = false;
+
+    // smoothed right stick output, in [-1, 1]
+    float stick_x = 0.f;
+    float stick_y = 0.f;
+    std::chrono::steady_clock::time_point last_update{};
+};
+
 struct CtrlState {
     std::mutex mutex;
     ControllerList controllers;
@@ -74,6 +90,7 @@ struct CtrlState {
     uint64_t last_vcount[5] = {}; // sceCtrl ports.
 
     VirtualKeyboardState keyboard_state;
+    MouseLookState mouse_look;
 
     std::atomic<bool> overlay_input_intercepted{ false };
 
@@ -93,6 +110,7 @@ struct CtrlState {
         input_mode_ext = SCE_CTRL_MODE_DIGITAL;
         std::fill_n(last_vcount, 5, 0);
         keyboard_state = {};
+        mouse_look = {};
         overlay_input_intercepted.store(false, std::memory_order_relaxed);
         overlay_mouse.x.store(0.f, std::memory_order_relaxed);
         overlay_mouse.y.store(0.f, std::memory_order_relaxed);

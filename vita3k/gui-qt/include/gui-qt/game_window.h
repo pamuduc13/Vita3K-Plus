@@ -67,6 +67,11 @@ public:
 
     void toggle_fullscreen();
 
+    // Mouse look: lock and hide the cursor, mouse motion drives the right stick
+    void toggle_mouse_look();
+    void set_mouse_look(bool enabled);
+    bool mouse_look_active() const { return m_mouse_look; }
+
 signals:
     void closed();
 
@@ -90,6 +95,9 @@ private:
     void complete_gl_migration();
     void sync_native_window_preferences();
     void update_window_title();
+    QPoint mouse_look_center() const;
+    void recenter_mouse_look_cursor();
+    void set_mouse_look_button(Qt::MouseButton button, bool pressed);
 
     EmuEnvState &m_emuenv;
     std::shared_ptr<GuiSettings> m_gui_settings;
@@ -105,6 +113,7 @@ private:
     QTimer *m_ui_timer = nullptr;
     app::LaunchRuntimeMetrics m_runtime_metrics;
     bool m_ime_was_active = false;
+    bool m_mouse_look = false;
 #ifdef _WIN32
     std::optional<bool> m_last_windows_rounded_corners;
 #endif

@@ -640,11 +640,54 @@ void ControlsDialog::build_hotkeys_page() {
     add_row(5, tr("Pinch Modifier"), m_hotkeys_page.btn_pinch_mod, m_hotkeys_page.btn_pinch_mod_alt);
     add_row(6, tr("Alternate Pinch In"), m_hotkeys_page.btn_alt_pinch_in, m_hotkeys_page.btn_alt_pinch_in_alt);
     add_row(7, tr("Alternate Pinch Out"), m_hotkeys_page.btn_alt_pinch_out, m_hotkeys_page.btn_alt_pinch_out_alt);
+    add_row(8, tr("Toggle Mouse Look"), m_hotkeys_page.btn_mouse_look, m_hotkeys_page.btn_mouse_look_alt);
 
     content_layout->addWidget(rows_widget);
+
+    auto *mouse_look_group = new QGroupBox(tr("Mouse Look"), content_widget);
+    auto *mouse_look_layout = new QGridLayout(mouse_look_group);
+    auto *mouse_look_help = make_wrapped_label(tr("Press the Toggle Mouse Look hotkey in game to lock the cursor: moving the mouse moves the right stick, left click presses R and right click presses L. Press it again, or switch window, to get the cursor back."), mouse_look_group);
+    mouse_look_layout->addWidget(mouse_look_help, 0, 0, 1, 2);
+    mouse_look_layout->addWidget(new QLabel(tr("Sensitivity:"), mouse_look_group), 1, 0);
+    auto *sensitivity_layout = new QHBoxLayout();
+    m_hotkeys_page.slider_mouse_look_sensitivity = new QSlider(Qt::Horizontal, mouse_look_group);
+    m_hotkeys_page.slider_mouse_look_sensitivity->setRange(10, 500);
+    m_hotkeys_page.lbl_mouse_look_sensitivity_value = new QLabel(QStringLiteral("1.0x"), mouse_look_group);
+    m_hotkeys_page.lbl_mouse_look_sensitivity_value->setMinimumWidth(36);
+    m_hotkeys_page.lbl_mouse_look_sensitivity_value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    sensitivity_layout->addWidget(m_hotkeys_page.slider_mouse_look_sensitivity, 1);
+    sensitivity_layout->addWidget(m_hotkeys_page.lbl_mouse_look_sensitivity_value);
+    mouse_look_layout->addLayout(sensitivity_layout, 1, 1);
+    m_hotkeys_page.chk_mouse_look_invert_y = new QCheckBox(tr("Invert Vertical Axis"), mouse_look_group);
+    mouse_look_layout->addWidget(m_hotkeys_page.chk_mouse_look_invert_y, 2, 0, 1, 2);
+    content_layout->addWidget(mouse_look_group);
     content_layout->addStretch();
 
     connect(m_hotkeys_page.btn_reset, &QPushButton::clicked, this, &ControlsDialog::reset_keyboard_defaults);
+    connect(m_hotkeys_page.slider_mouse_look_sensitivity, &QSlider::valueChanged, this, [this](int value) {
+        m_emuenv.cfg.mouse_look_sensitivity = value / 100.0f;
+        save_config();
+        refresh_mouse_look_settings();
+    });
+    connect(m_hotkeys_page.chk_mouse_look_invert_y, &QCheckBox::toggled, this, [this](bool checked) {
+        m_emuenv.cfg.mouse_look_invert_y = checked;
+        save_config();
+    });
+    refresh_mouse_look_settings();
+}
+
+void ControlsDialog::refresh_mouse_look_settings() {
+    const int slider_value = std::clamp(static_cast<int>(std::lround(m_emuenv.cfg.mouse_look_sensitivity * 100.0f)), 10, 500);
+    if (m_hotkeys_page.slider_mouse_look_sensitivity) {
+        const QSignalBlocker blocker(m_hotkeys_page.slider_mouse_look_sensitivity);
+        m_hotkeys_page.slider_mouse_look_sensitivity->setValue(slider_value);
+    }
+    if (m_hotkeys_page.lbl_mouse_look_sensitivity_value)
+        m_hotkeys_page.lbl_mouse_look_sensitivity_value->setText(QStringLiteral("%1x").arg(slider_value / 100.0, 0, 'f', 1));
+    if (m_hotkeys_page.chk_mouse_look_invert_y) {
+        const QSignalBlocker blocker(m_hotkeys_page.chk_mouse_look_invert_y);
+        m_hotkeys_page.chk_mouse_look_invert_y->setChecked(m_emuenv.cfg.mouse_look_invert_y);
+    }
 }
 
 void ControlsDialog::build_controller_page(int index) {
@@ -887,6 +930,8 @@ void ControlsDialog::init_keyboard_bindings() {
         { m_hotkeys_page.btn_alt_pinch_in_alt, &cfg.keyboard_alternate_pinch_in_alt },
         { m_hotkeys_page.btn_alt_pinch_out, &cfg.keyboard_alternate_pinch_out },
         { m_hotkeys_page.btn_alt_pinch_out_alt, &cfg.keyboard_alternate_pinch_out_alt },
+        { m_hotkeys_page.btn_mouse_look, &cfg.keyboard_toggle_mouse_look },
+        { m_hotkeys_page.btn_mouse_look_alt, &cfg.keyboard_toggle_mouse_look_alt },
         { m_keyboard_page.btn_dpad_up_alt, &cfg.keyboard_button_up_alt },
         { m_keyboard_page.btn_dpad_down_alt, &cfg.keyboard_button_down_alt },
         { m_keyboard_page.btn_dpad_left_alt, &cfg.keyboard_button_left_alt },

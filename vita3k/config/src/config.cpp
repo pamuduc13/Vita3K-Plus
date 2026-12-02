@@ -39,7 +39,9 @@
 
 namespace config {
 static bool is_numeric_scalar(const YAML::Node &node) {
-    if (!node.IsScalar())
+    // a key missing from the file (e.g. one added in a newer version) gives an invalid node,
+    // and calling IsScalar() on it throws
+    if (!node.IsDefined() || !node.IsScalar())
         return false;
 
     const std::string value = node.Scalar();

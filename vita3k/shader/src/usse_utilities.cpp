@@ -694,10 +694,15 @@ void buffer_address_access(spv::Builder &b, const SpirvShaderParameters &params,
         assert(nb_components < 4);
         if (nb_components > 0) {
             // do one last load for the at most 3 last components
-            const spv::Id buffer_container = make_or_get_buffer_ptr(b, utils, nb_components, 16, is_buffer_store);
+            // Use the natural stride for float/vec2 (4/8 bytes) and scale the index so the same 16-byte slot is accessed:
+            // a float or vec2 array with a 16-byte stride can't be expressed in Metal, SPIRV-Cross pads it to float4
+            // and emits an invalid cast on stores (MoltenVK then fails to create the pipeline). vec3 keeps 16 (float3 is 16 in MSL).
+            const int tail_stride = (nb_components == 3) ? 16 : static_cast<int>(nb_components) * 4;
+            const int tail_index = buffer_idx_vec4 * (16 / tail_stride);
+            const spv::Id buffer_container = make_or_get_buffer_ptr(b, utils, nb_components, tail_stride, is_buffer_store);
             const spv::Id buffer_address_vec = b.createUnaryOp(spv::OpBitcast, buffer_container, buffer_address);
 
-            spv::Id accessed = utils::create_access_chain(b, spv::StorageClassPhysicalStorageBuffer, buffer_address_vec, { zero, b.makeIntConstant(buffer_idx_vec4) });
+            spv::Id accessed = utils::create_access_chain(b, spv::StorageClassPhysicalStorageBuffer, buffer_address_vec, { zero, b.makeIntConstant(tail_index) });
 
             if (is_buffer_store) {
                 spv::Id data = load(b, params, utils, features, dest, (1 << nb_components) - 1, dest_offset);

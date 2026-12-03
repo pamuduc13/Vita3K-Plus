@@ -23,9 +23,74 @@
 #include <kernel/state.h>
 #include <renderer/state.h>
 
+#include <io/state.h>
+#include <mem/functions.h>
+#include <util/log.h>
+
 #include <chrono>
+#include <cstring>
 #include <motion/functions.h>
 #include <touch/functions.h>
+#include <string_view>
+
+// J-Stars Victory VS+ (PCSE00595) battle setup probe, used to map the
+// fields needed for an "ad hoc without CPU" patch. Logs the current mode
+// object and the 6-slot battle setup table whenever they change.
+// Addresses are offsets into the game's data segment (link address 0x814F5000).
+static void jstars_setup_probe(EmuEnvState &emuenv) {
+    static std::string last;
+    if (emuenv.io.title_id != "PCSE00595")
+        return;
+
+    Address data_base = 0;
+    for (const auto &[_, module] : emuenv.kernel.loaded_modules) {
+        if (std::string_view(module->info.module_name) == "OpVita") {
+            data_base = module->info.segments[1].vaddr.address();
+            break;
+        }
+    }
+    if (!data_base)
+        return;
+
+    const auto read32 = [&](Address addr, uint32_t &out) {
+        if (!addr || !is_valid_addr_range(emuenv.mem, addr, addr + 4))
+            return false;
+        std::memcpy(&out, Ptr<uint8_t>(addr).get(emuenv.mem), 4);
+        return true;
+    };
+    const auto dump = [&](std::string &out, Address addr, uint32_t words, uint32_t per_line) {
+        for (uint32_t i = 0; i < words; i++) {
+            uint32_t v = 0;
+            if (!read32(addr + i * 4, v))
+                return false;
+            if (i % per_line == 0)
+                out += fmt::format("\n  +{:03X}:", i * 4);
+            out += fmt::format(" {:08X}", v);
+        }
+        return true;
+    };
+
+    uint32_t mode_obj = 0, setup_obj = 0, mode_idx = 0;
+    if (!read32(data_base + 0x98B8, mode_obj) || !read32(data_base + 0x9A4C, setup_obj))
+        return;
+    if (!mode_obj || !setup_obj || !read32(mode_obj + 0xC, mode_idx) || mode_idx > 64)
+        return;
+
+    std::string text = fmt::format("mode_obj {:08X}:", mode_obj);
+    if (!dump(text, mode_obj, 16, 8))
+        return;
+    text += fmt::format("\nsetup[{}] {:08X} (slot = 0x2C bytes):", mode_idx, setup_obj);
+    if (!dump(text, setup_obj + 0xC + mode_idx * 0x108, 66, 11))
+        return;
+    text += "\nbattle copy:";
+    if (!dump(text, data_base + 0x9261C, 66, 11))
+        return;
+
+    if (text != last) {
+        last = text;
+        LOG_INFO("[jstars-probe] {}", text);
+    }
+}
 
 // Code heavily influenced by PPSSSPP's SceDisplay.cpp
 
@@ -58,6 +123,9 @@ static void vblank_sync_thread(EmuEnvState &emuenv) {
             // maybe we should also use a mutex for this part, but it shouldn't be an issue
             touch_vsync_update(emuenv);
             refresh_motion(emuenv.motion, emuenv.ctrl);
+
+            if (display.vblank_count % 30 == 0)
+                jstars_setup_probe(emuenv);
 
             // Notify Vblank callback in each VBLANK start
             for (auto &[_, cb] : display.vblank_callbacks)

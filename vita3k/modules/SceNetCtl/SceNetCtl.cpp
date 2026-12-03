@@ -432,7 +432,15 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
         // Candidates (NetCtlState::adhocCandidates) are contacted for this long after we last heard of them
         constexpr auto CANDIDATE_LIFETIME = std::chrono::seconds(30);
 
+        // Once we have peers (in a room or a match), discovery on a virtual LAN only has to find late joiners,
+        // and they are sweeping for us at the fast rate anyway. Slow it down so it doesn't compete with the game
+        // traffic, mostly on phones where the ZeroTier app encrypts every packet on the CPU. Known peers keep
+        // getting our info every second, it is their keepalive.
+        constexpr uint64_t IDLE_SWEEP_INTERVAL_USEC = 30'000'000;
+        constexpr uint64_t IDLE_ANNOUNCE_INTERVAL_USEC = 5'000'000;
+
         uint64_t lastSendTicks = rtc_get_ticks(emuenv.kernel.base_tick.tick) - emuenv.kernel.start_tick - SEND_INTERVAL_USEC;
+        uint64_t lastAnnounceTicks = lastSendTicks;
         while (emuenv.netctl.adhocCondVarReady.load()) {
             const uint64_t currentTicks = rtc_get_ticks(emuenv.kernel.base_tick.tick) - emuenv.kernel.start_tick;
             std::unique_lock<std::mutex> peers_lock(emuenv.netctl.mutex);
@@ -463,11 +471,19 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
             }
             peers_lock.unlock();
 
+            // known_peers is only filled on virtual LANs / with Adhoc Peers, where peers get unicast keepalives
+            const bool idle_discovery = virtual_lan && !known_peers.empty();
+
             // Send the self info to other peers every 1 second
             if ((currentTicks - lastSendTicks) >= SEND_INTERVAL_USEC) {
-                snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&to, sizeof(to));
-                if (multicast_discovery)
-                    snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&multicast_to, sizeof(multicast_to));
+                // On a real LAN the broadcast is everyone's keepalive, keep it every second there
+                const uint64_t announce_interval = idle_discovery ? IDLE_ANNOUNCE_INTERVAL_USEC : SEND_INTERVAL_USEC;
+                if ((currentTicks - lastAnnounceTicks) >= announce_interval) {
+                    snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&to, sizeof(to));
+                    if (multicast_discovery)
+                        snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&multicast_to, sizeof(multicast_to));
+                    lastAnnounceTicks = currentTicks;
+                }
                 for (const auto addr : known_peers)
                     send_info_to(addr);
                 // addresses heard of but not confirmed yet, so they can add us
@@ -486,7 +502,8 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
             }
 
             // Discover new peers on virtual LANs by unicasting to the whole subnet
-            if (virtual_lan && (first_sweep || (currentTicks - lastSweepTicks) >= SWEEP_INTERVAL_USEC)) {
+            const uint64_t sweep_interval = idle_discovery ? IDLE_SWEEP_INTERVAL_USEC : SWEEP_INTERVAL_USEC;
+            if (virtual_lan && (first_sweep || (currentTicks - lastSweepTicks) >= sweep_interval)) {
                 for (const auto addr : sweep_targets)
                     send_info_to(addr);
                 lastSweepTicks = currentTicks;

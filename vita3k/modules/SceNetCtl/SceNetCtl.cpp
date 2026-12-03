@@ -23,6 +23,7 @@
 
 #include <dialog/state.h>
 #include <kernel/state.h>
+#include <net/socket.h>
 #include <net/state.h>
 #include <net/types.h>
 #include <packages/sfo.h>
@@ -32,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 
@@ -155,6 +157,51 @@ struct AdhocPeerListPacket {
 };
 static_assert(sizeof(AdhocPeerListPacket) == 8 + 4 * ADHOC_PEER_LIST_MAX);
 static_assert(sizeof(AdhocPeerListPacket) < sizeof(SceNetCtlAdhocPeerInfo), "the peer list must never look like a peer info");
+
+// Multicast group used for automatic discovery on virtual LANs (administratively scoped, 239.255.86.51).
+// The ZeroTier Android app (VpnService/TUN) drops broadcasts and can't see which multicast groups apps join
+// since Android 10, but it starts listening on a group once the device has sent a packet to it. Every
+// Vita3K both joins and sends to this group, so phones find each other without typing any address.
+static constexpr uint32_t ADHOC_DISCOVERY_GROUP_HOST_ORDER = (239u << 24) | (255u << 16) | (86u << 8) | 51u;
+
+static ip_mreq make_adhoc_mreq(uint32_t local_addr) {
+    ip_mreq mreq{};
+    const uint32_t group = htonl(ADHOC_DISCOVERY_GROUP_HOST_ORDER);
+    std::memcpy(&mreq.imr_multiaddr, &group, sizeof(group));
+    std::memcpy(&mreq.imr_interface, &local_addr, sizeof(local_addr));
+    return mreq;
+}
+
+static bool setup_adhoc_multicast(Socket &send_sock, Socket &recv_sock, uint32_t local_addr) {
+    auto *snd = dynamic_cast<PosixSocket *>(&send_sock);
+    auto *rcv = dynamic_cast<PosixSocket *>(&recv_sock);
+    if (!snd || !rcv)
+        return false;
+
+    // (memcpy because s_addr is not usable on Windows once net/socket.h is included)
+    in_addr iface{};
+    std::memcpy(&iface, &local_addr, sizeof(local_addr));
+    // send multicast through the adhoc (virtual LAN) interface, not the default route
+    if (setsockopt(snd->sock, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<const char *>(&iface), sizeof(iface)) != 0)
+        LOG_WARN("Adhoc multicast: IP_MULTICAST_IF failed ({})", errno);
+    const int ttl = 4;
+    setsockopt(snd->sock, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char *>(&ttl), sizeof(ttl));
+
+    ip_mreq mreq = make_adhoc_mreq(local_addr);
+    if (setsockopt(rcv->sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char *>(&mreq), sizeof(mreq)) != 0) {
+        LOG_WARN("Adhoc multicast: joining 239.255.86.51 failed ({}), multicast discovery disabled", errno);
+        return false;
+    }
+    return true;
+}
+
+static void leave_adhoc_multicast(Socket &recv_sock, uint32_t local_addr) {
+    auto *rcv = dynamic_cast<PosixSocket *>(&recv_sock);
+    if (!rcv)
+        return;
+    ip_mreq mreq = make_adhoc_mreq(local_addr);
+    setsockopt(rcv->sock, IPPROTO_IP, IP_DROP_MEMBERSHIP, reinterpret_cast<const char *>(&mreq), sizeof(mreq));
+}
 
 static bool is_virtual_lan_peer_addr(const EmuEnvState &emuenv, uint32_t addr) {
     return (addr != 0) && (addr != INADDR_BROADCAST) && (addr != emuenv.net.netAddr) && (addr != emuenv.net.broadcastAddr)
@@ -347,6 +394,17 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
         std::erase(manual_peers, emuenv.net.netAddr);
         if (!manual_peers.empty())
             LOG_INFO("Adhoc thread: {} address(es) from the Adhoc Peers setting", manual_peers.size());
+
+        // Share peer lists and contact candidates on virtual LANs, and whenever addresses were typed in
+        // (one player typing the host's address is then enough for everyone to find everyone)
+        const bool exchange_peers = virtual_lan || !manual_peers.empty();
+
+        // Automatic discovery through a multicast group on virtual LANs (see ADHOC_DISCOVERY_GROUP_HOST_ORDER)
+        const bool multicast_discovery = virtual_lan && setup_adhoc_multicast(*snd_sock, *rcv_sock, emuenv.net.netAddr);
+        if (multicast_discovery)
+            LOG_INFO("Adhoc thread: multicast discovery on 239.255.86.51 enabled");
+        SceNetSockaddrIn multicast_to = to;
+        multicast_to.sin_addr.s_addr = htonl(ADHOC_DISCOVERY_GROUP_HOST_ORDER);
         uint64_t lastSweepTicks = 0;
         bool first_sweep = true;
         const auto send_info_to = [&](uint32_t addr) {
@@ -388,7 +446,7 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
                 emuenv.netctl.adhocPeers.end());
             std::vector<uint32_t> known_peers;
             std::vector<uint32_t> candidates;
-            if (virtual_lan) {
+            if (exchange_peers) {
                 for (const auto &peer : emuenv.netctl.adhocPeers)
                     known_peers.push_back(peer.addr.s_addr);
 
@@ -408,6 +466,8 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
             // Send the self info to other peers every 1 second
             if ((currentTicks - lastSendTicks) >= SEND_INTERVAL_USEC) {
                 snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&to, sizeof(to));
+                if (multicast_discovery)
+                    snd_sock->send_packet(&selfInfo, sizeof(selfInfo), 0, (SceNetSockaddr *)&multicast_to, sizeof(multicast_to));
                 for (const auto addr : known_peers)
                     send_info_to(addr);
                 // addresses heard of but not confirmed yet, so they can add us
@@ -472,7 +532,7 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
                     const auto peer_ip = ntohl(fromAddr.sin_addr.s_addr);
                     LOG_INFO("Adhoc thread: found peer {}.{}.{}.{} ({})", (peer_ip >> 24) & 0xFF, (peer_ip >> 16) & 0xFF, (peer_ip >> 8) & 0xFF, peer_ip & 0xFF, peerInfo.username);
                 }
-            } else if (virtual_lan && (res >= 8) && (std::memcmp(packet.data(), ADHOC_PEER_LIST_MAGIC, sizeof(ADHOC_PEER_LIST_MAGIC)) == 0)) {
+            } else if (exchange_peers && (res >= 8) && (std::memcmp(packet.data(), ADHOC_PEER_LIST_MAGIC, sizeof(ADHOC_PEER_LIST_MAGIC)) == 0)) {
                 AdhocPeerListPacket peer_list{};
                 std::memcpy(&peer_list, packet.data(), std::min<size_t>(static_cast<size_t>(res), sizeof(peer_list)));
                 const uint32_t count = ntohl(peer_list.count);
@@ -492,6 +552,9 @@ static void adhoc_thread(EmuEnvState &emuenv, int thread_id) {
                 }
             }
         }
+
+        if (multicast_discovery)
+            leave_adhoc_multicast(*rcv_sock, emuenv.net.netAddr);
 
         // Close the sockets when the loop ends
         CALL_EXPORT(sceNetSocketClose, recv_id);

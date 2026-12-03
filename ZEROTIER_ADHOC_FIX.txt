@@ -12,3 +12,10 @@ adhoc address on every device. All devices must be in the same /24.
 macOS: memory mapping (double buffer) is now enabled with MoltenVK so shader
 stores work (fixes invisible characters in J-Stars Victory VS+). If a game has
 problems, set Settings > GPU > Memory mapping to Disabled.
+
+Automatic discovery (Android/ZeroTier): on virtual LAN adapters Vita3K also joins and
+sends its peer info to the multicast group 239.255.86.51. The ZeroTier Android app drops
+broadcasts but relays a multicast group once the phone has sent to it, so players should
+find each other without typing addresses. If they still don't, put the host's ZeroTier IP
+in Ad-Hoc Peers on the other players: the host adds them back and shares everyone's
+address, so nobody else has to type anything.

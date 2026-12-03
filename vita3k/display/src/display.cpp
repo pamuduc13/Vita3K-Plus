@@ -30,8 +30,8 @@
 #include <chrono>
 #include <cstring>
 #include <motion/functions.h>
-#include <touch/functions.h>
 #include <string_view>
+#include <touch/functions.h>
 
 // J-Stars Victory VS+ (PCSE00595) battle setup probe, used to map the
 // fields needed for an "ad hoc without CPU" patch. Logs the current mode
